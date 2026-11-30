@@ -80,6 +80,47 @@ class StatisticalBounceAnalysis:
 
 
 @dataclass
+class MacdConditionalDistribution:
+    sample_size: int
+    wins_count: int
+    empirical_win_rate_pct: Optional[float]
+    bayesian_prob_pct: float
+    wilson_lower_95_pct: float
+    mean_return_pct: Optional[float]
+    median_return_pct: Optional[float]
+    p25_return_pct: Optional[float]
+    p75_return_pct: Optional[float]
+    profit_factor: Optional[float]
+
+
+@dataclass
+class MacdHorizonProbability:
+    horizon_bars: int
+    all_cross_dist: MacdConditionalDistribution
+    below_zero_cross_dist: MacdConditionalDistribution
+    divergence_dist: MacdConditionalDistribution
+    joint_dist: MacdConditionalDistribution
+    empirical_up_prob_pct: float
+    raw_empirical_up_pct: Optional[float]
+
+
+@dataclass
+class MacdProbabilityAnalysis:
+    is_below_zero: bool
+    is_cross_below_zero_now: bool
+    recent_cross_below_zero_bars: Optional[int]
+    has_bullish_divergence_now: bool
+    is_point1_plus_2_setup: bool
+    macd_normalized_atr: Optional[float]
+    histogram_acceleration: bool
+    active_regime_label: str
+    horizon_3: MacdHorizonProbability
+    horizon_5: MacdHorizonProbability
+    horizon_10: MacdHorizonProbability
+    confidence_label: str
+
+
+@dataclass
 class SmaEvaluation:
     valid_candles_count: int
     sma_50: Optional[float]
@@ -106,6 +147,7 @@ class SmaEvaluation:
     is_golden_cross: bool
     backtest: PullbackBacktestStats
     statistical_bounce: StatisticalBounceAnalysis
+    macd_probability: MacdProbabilityAnalysis
 
 
 def _is_valid_pos(val: Any) -> bool:
@@ -634,6 +676,440 @@ def get_statistical_probability_pct(
     return stats.composite_prob_5_pct
 
 
+def _empty_macd_distribution() -> MacdConditionalDistribution:
+    return MacdConditionalDistribution(
+        sample_size=0,
+        wins_count=0,
+        empirical_win_rate_pct=None,
+        bayesian_prob_pct=50.0,
+        wilson_lower_95_pct=0.0,
+        mean_return_pct=None,
+        median_return_pct=None,
+        p25_return_pct=None,
+        p75_return_pct=None,
+        profit_factor=None,
+    )
+
+
+def _empty_macd_horizon(horizon_bars: int) -> MacdHorizonProbability:
+    return MacdHorizonProbability(
+        horizon_bars=horizon_bars,
+        all_cross_dist=_empty_macd_distribution(),
+        below_zero_cross_dist=_empty_macd_distribution(),
+        divergence_dist=_empty_macd_distribution(),
+        joint_dist=_empty_macd_distribution(),
+        empirical_up_prob_pct=50.0,
+        raw_empirical_up_pct=None,
+    )
+
+
+def empty_macd_probability() -> MacdProbabilityAnalysis:
+    return MacdProbabilityAnalysis(
+        is_below_zero=False,
+        is_cross_below_zero_now=False,
+        recent_cross_below_zero_bars=None,
+        has_bullish_divergence_now=False,
+        is_point1_plus_2_setup=False,
+        macd_normalized_atr=None,
+        histogram_acceleration=False,
+        active_regime_label="Sin historial",
+        horizon_3=_empty_macd_horizon(3),
+        horizon_5=_empty_macd_horizon(5),
+        horizon_10=_empty_macd_horizon(10),
+        confidence_label="BAJA",
+    )
+
+
+def _quantile_sorted(sorted_vals: List[float], q: float) -> Optional[float]:
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    if lo == hi:
+        return sorted_vals[lo]
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+def _summarize_macd_returns(returns: List[float]) -> MacdConditionalDistribution:
+    sample_size = len(returns)
+    if sample_size == 0:
+        return _empty_macd_distribution()
+
+    wins_count = 0
+    sum_all = 0.0
+    sum_pos = 0.0
+    sum_neg_abs = 0.0
+
+    for r in returns:
+        sum_all += r
+        if r > 0:
+            wins_count += 1
+            sum_pos += r
+        elif r < 0:
+            sum_neg_abs += abs(r)
+
+    sorted_vals = sorted(returns)
+    empirical_win_rate_pct = (wins_count / sample_size) * 100.0
+    bayesian_prob_pct = ((wins_count + 2.0) / (sample_size + 4.0)) * 100.0
+    wilson_lower_95_pct = wilson_lower_bound_pct(wins_count, sample_size, 1.96)
+    mean_return_pct = sum_all / sample_size
+    median_return_pct = _quantile_sorted(sorted_vals, 0.5)
+    p25_return_pct = _quantile_sorted(sorted_vals, 0.25)
+    p75_return_pct = _quantile_sorted(sorted_vals, 0.75)
+    if sum_neg_abs > 1e-6:
+        profit_factor: Optional[float] = min(9.99, sum_pos / sum_neg_abs)
+    elif sum_pos > 0:
+        profit_factor = 9.99
+    else:
+        profit_factor = None
+
+    return MacdConditionalDistribution(
+        sample_size=sample_size,
+        wins_count=wins_count,
+        empirical_win_rate_pct=empirical_win_rate_pct,
+        bayesian_prob_pct=bayesian_prob_pct,
+        wilson_lower_95_pct=wilson_lower_95_pct,
+        mean_return_pct=mean_return_pct,
+        median_return_pct=median_return_pct,
+        p25_return_pct=p25_return_pct,
+        p75_return_pct=p75_return_pct,
+        profit_factor=profit_factor,
+    )
+
+
+def calculate_macd_probability_analysis(
+    valid_candles: List[Candle],
+    closes: List[float],
+    macd_line_series: List[Optional[float]],
+    signal_series: List[Optional[float]],
+    histogram_series: List[Optional[float]],
+    atr_14: Optional[float],
+) -> MacdProbabilityAnalysis:
+    n = len(valid_candles)
+    if n < 40:
+        return empty_macd_probability()
+
+    def _is_cross_at(idx: int) -> bool:
+        if idx < 1:
+            return False
+        m = macd_line_series[idx]
+        s = signal_series[idx]
+        pm = macd_line_series[idx - 1]
+        ps = signal_series[idx - 1]
+        return (
+            m is not None
+            and s is not None
+            and pm is not None
+            and ps is not None
+            and pm <= ps
+            and m > s
+        )
+
+    def _is_cross_below_zero_at(idx: int) -> bool:
+        m = macd_line_series[idx]
+        return _is_cross_at(idx) and m is not None and m < 0.0
+
+    div_flags = [False] * n
+    last_div_idx = -999
+
+    for i in range(35, n):
+        cur_m = macd_line_series[i]
+        prev_m = macd_line_series[i - 1]
+        cur_h = histogram_series[i]
+        prev_h = histogram_series[i - 1]
+        if cur_m is None or prev_m is None or cur_h is None or prev_h is None:
+            continue
+
+        prior_low = float("inf")
+        prior_macd = float("inf")
+        prior_hist = float("inf")
+        prior_count = 0
+        for j in range(i - 24, i - 5):
+            mj = macd_line_series[j]
+            hj = histogram_series[j]
+            if mj is not None and hj is not None:
+                if valid_candles[j].low < prior_low:
+                    prior_low = valid_candles[j].low
+                if mj < prior_macd:
+                    prior_macd = mj
+                if hj < prior_hist:
+                    prior_hist = hj
+                prior_count += 1
+
+        recent_low = float("inf")
+        recent_macd = float("inf")
+        recent_hist = float("inf")
+        recent_count = 0
+        for j in range(i - 4, i + 1):
+            mj = macd_line_series[j]
+            hj = histogram_series[j]
+            if mj is not None and hj is not None:
+                if valid_candles[j].low < recent_low:
+                    recent_low = valid_candles[j].low
+                if mj < recent_macd:
+                    recent_macd = mj
+                if hj < recent_hist:
+                    recent_hist = hj
+                recent_count += 1
+
+        if prior_count < 10 or recent_count < 3:
+            continue
+
+        price_lower_or_equal = recent_low <= prior_low * 1.003
+        osc_higher_trough = prior_macd < 0.0 and (
+            recent_macd > prior_macd or recent_hist > prior_hist
+        )
+        turning_up = cur_h > prev_h or cur_m > prev_m
+
+        if price_lower_or_equal and osc_higher_trough and turning_up and i - last_div_idx >= 3:
+            div_flags[i] = True
+            last_div_idx = i
+
+    joint_flags = [False] * n
+    last_joint_idx = -999
+    for i in range(35, n):
+        if (_is_cross_below_zero_at(i) or div_flags[i]) and i - last_joint_idx >= 3:
+            joint_flags[i] = True
+            last_joint_idx = i
+
+    cur_macd = macd_line_series[n - 1]
+    cur_sig = signal_series[n - 1]
+    cur_hist = histogram_series[n - 1]
+    prev_hist = histogram_series[n - 2]
+
+    is_below_zero = cur_macd is not None and cur_macd < 0.0
+    is_cross_below_zero_now = _is_cross_below_zero_at(n - 1)
+    recent_cross_below_zero_bars: Optional[int] = None
+    for offset in range(0, 6):
+        if n - 1 - offset >= 0 and _is_cross_below_zero_at(n - 1 - offset):
+            recent_cross_below_zero_bars = offset
+            break
+
+    has_bullish_divergence_now = False
+    for k in range(max(35, n - 3), n):
+        if div_flags[k]:
+            has_bullish_divergence_now = True
+            break
+
+    is_point1_plus_2_setup = (
+        recent_cross_below_zero_bars is not None and has_bullish_divergence_now
+    )
+    histogram_acceleration = (
+        cur_hist is not None and prev_hist is not None and cur_hist > prev_hist
+    )
+    is_macd_bullish = cur_macd is not None and cur_sig is not None and cur_macd > cur_sig
+    is_macd_cross_now = _is_cross_at(n - 1)
+
+    macd_normalized_atr = (
+        cur_macd / atr_14 if (cur_macd is not None and atr_14 is not None and atr_14 > 0) else None
+    )
+
+    active_regime_label = "MACD bajista"
+    if is_point1_plus_2_setup:
+        active_regime_label = "Cruce < 0 + Divergencia"
+    elif is_cross_below_zero_now:
+        active_regime_label = "Cruce alcista < 0"
+    elif recent_cross_below_zero_bars is not None:
+        active_regime_label = "Cruce < 0 reciente"
+    elif has_bullish_divergence_now:
+        active_regime_label = "Divergencia alcista"
+    elif is_below_zero and histogram_acceleration:
+        active_regime_label = "Giro MACD < 0"
+    elif is_macd_bullish:
+        active_regime_label = "MACD alcista"
+
+    def _build_horizon(horizon_bars: int) -> MacdHorizonProbability:
+        end_idx = n - 1 - horizon_bars
+        all_cross_returns: List[float] = []
+        below_zero_returns: List[float] = []
+        divergence_returns: List[float] = []
+        joint_returns: List[float] = []
+
+        for i in range(35, end_idx + 1):
+            c = closes[i]
+            if c <= 0:
+                continue
+            fwd_ret_pct = ((closes[i + horizon_bars] - c) / c) * 100.0
+            if _is_cross_at(i):
+                all_cross_returns.append(fwd_ret_pct)
+            if _is_cross_below_zero_at(i):
+                below_zero_returns.append(fwd_ret_pct)
+            if div_flags[i]:
+                divergence_returns.append(fwd_ret_pct)
+            if joint_flags[i]:
+                joint_returns.append(fwd_ret_pct)
+
+        all_cross_dist = _summarize_macd_returns(all_cross_returns)
+        below_zero_cross_dist = _summarize_macd_returns(below_zero_returns)
+        divergence_dist = _summarize_macd_returns(divergence_returns)
+        joint_dist = _summarize_macd_returns(joint_returns)
+
+        p1 = all_cross_dist.bayesian_prob_pct
+        p2a = below_zero_cross_dist.bayesian_prob_pct
+        p2b = divergence_dist.bayesian_prob_pct
+        p_joint = joint_dist.bayesian_prob_pct
+
+        if is_point1_plus_2_setup:
+            raw_empirical_up_pct = (
+                joint_dist.empirical_win_rate_pct
+                if joint_dist.empirical_win_rate_pct is not None
+                else (
+                    below_zero_cross_dist.empirical_win_rate_pct
+                    if below_zero_cross_dist.empirical_win_rate_pct is not None
+                    else (
+                        divergence_dist.empirical_win_rate_pct
+                        if divergence_dist.empirical_win_rate_pct is not None
+                        else all_cross_dist.empirical_win_rate_pct
+                    )
+                )
+            )
+            empirical_up_prob_pct = _clamp(
+                0.55 * p_joint
+                + 0.25 * p2a
+                + 0.20 * p2b
+                + (6.0 if is_cross_below_zero_now else 3.0)
+                + (2.5 if histogram_acceleration else 0.0),
+                5.0,
+                95.0,
+            )
+        elif is_cross_below_zero_now or recent_cross_below_zero_bars is not None:
+            raw_empirical_up_pct = (
+                below_zero_cross_dist.empirical_win_rate_pct
+                if below_zero_cross_dist.empirical_win_rate_pct is not None
+                else (
+                    joint_dist.empirical_win_rate_pct
+                    if joint_dist.empirical_win_rate_pct is not None
+                    else all_cross_dist.empirical_win_rate_pct
+                )
+            )
+            empirical_up_prob_pct = _clamp(
+                0.55 * p2a
+                + 0.30 * p_joint
+                + 0.15 * p1
+                + (4.0 if is_cross_below_zero_now else 1.5)
+                + (2.0 if histogram_acceleration else 0.0),
+                5.0,
+                95.0,
+            )
+        elif has_bullish_divergence_now:
+            raw_empirical_up_pct = (
+                divergence_dist.empirical_win_rate_pct
+                if divergence_dist.empirical_win_rate_pct is not None
+                else (
+                    joint_dist.empirical_win_rate_pct
+                    if joint_dist.empirical_win_rate_pct is not None
+                    else all_cross_dist.empirical_win_rate_pct
+                )
+            )
+            empirical_up_prob_pct = _clamp(
+                0.55 * p2b
+                + 0.30 * p_joint
+                + 0.15 * p1
+                + (4.0 if histogram_acceleration else 1.0),
+                5.0,
+                95.0,
+            )
+        elif is_below_zero and histogram_acceleration:
+            raw_empirical_up_pct = (
+                joint_dist.empirical_win_rate_pct
+                if joint_dist.empirical_win_rate_pct is not None
+                else all_cross_dist.empirical_win_rate_pct
+            )
+            empirical_up_prob_pct = _clamp(0.45 * p_joint + 0.35 * p1 + 0.20 * 54.0, 5.0, 95.0)
+        elif is_macd_bullish:
+            raw_empirical_up_pct = all_cross_dist.empirical_win_rate_pct
+            empirical_up_prob_pct = _clamp(
+                0.65 * p1 + 0.35 * (58.0 if is_macd_cross_now else 52.0), 5.0, 95.0
+            )
+        else:
+            raw_empirical_up_pct = all_cross_dist.empirical_win_rate_pct
+            empirical_up_prob_pct = _clamp(
+                0.55 * p1 + 0.45 * (42.0 if is_below_zero else 45.0), 5.0, 95.0
+            )
+
+        return MacdHorizonProbability(
+            horizon_bars=horizon_bars,
+            all_cross_dist=all_cross_dist,
+            below_zero_cross_dist=below_zero_cross_dist,
+            divergence_dist=divergence_dist,
+            joint_dist=joint_dist,
+            empirical_up_prob_pct=empirical_up_prob_pct,
+            raw_empirical_up_pct=raw_empirical_up_pct,
+        )
+
+    horizon_3 = _build_horizon(3)
+    horizon_5 = _build_horizon(5)
+    horizon_10 = _build_horizon(10)
+
+    confidence_label = "BAJA"
+    joint_n5 = horizon_5.joint_dist.sample_size
+    all_n5 = horizon_5.all_cross_dist.sample_size
+    if joint_n5 >= 12 and horizon_5.empirical_up_prob_pct >= 65.0:
+        confidence_label = "ALTA"
+    elif (joint_n5 >= 6 or all_n5 >= 12) and horizon_5.empirical_up_prob_pct >= 55.0:
+        confidence_label = "MEDIA"
+    elif joint_n5 >= 3 or all_n5 >= 6:
+        confidence_label = "MODERADA"
+
+    return MacdProbabilityAnalysis(
+        is_below_zero=is_below_zero,
+        is_cross_below_zero_now=is_cross_below_zero_now,
+        recent_cross_below_zero_bars=recent_cross_below_zero_bars,
+        has_bullish_divergence_now=has_bullish_divergence_now,
+        is_point1_plus_2_setup=is_point1_plus_2_setup,
+        macd_normalized_atr=macd_normalized_atr,
+        histogram_acceleration=histogram_acceleration,
+        active_regime_label=active_regime_label,
+        horizon_3=horizon_3,
+        horizon_5=horizon_5,
+        horizon_10=horizon_10,
+        confidence_label=confidence_label,
+    )
+
+
+def get_macd_horizon_probability(
+    stats: MacdProbabilityAnalysis, horizon: int
+) -> MacdHorizonProbability:
+    if horizon == 3:
+        return stats.horizon_3
+    if horizon == 10:
+        return stats.horizon_10
+    return stats.horizon_5
+
+
+def get_macd_probability_pct(
+    stats: MacdProbabilityAnalysis, metric: str, horizon: int
+) -> float:
+    h = get_macd_horizon_probability(stats, horizon)
+    if metric == "RAW_EMPIRICAL":
+        return h.raw_empirical_up_pct if h.raw_empirical_up_pct is not None else h.empirical_up_prob_pct
+    if metric == "BELOW_ZERO_CROSS":
+        return h.below_zero_cross_dist.bayesian_prob_pct
+    if metric == "DIVERGENCE":
+        return h.divergence_dist.bayesian_prob_pct
+    return h.empirical_up_prob_pct
+
+
+def matches_macd_condition_filter(
+    stats: MacdProbabilityAnalysis, cond_filter: str
+) -> bool:
+    if cond_filter == "BELOW_ZERO_CROSS":
+        return stats.is_cross_below_zero_now or stats.recent_cross_below_zero_bars is not None
+    if cond_filter == "DIVERGENCE":
+        return stats.has_bullish_divergence_now
+    if cond_filter == "JOINT_SIGNALS":
+        return (
+            stats.is_point1_plus_2_setup
+            or stats.is_cross_below_zero_now
+            or stats.recent_cross_below_zero_bars is not None
+            or stats.has_bullish_divergence_now
+        )
+    return True
+
+
 def _empty_diagnostics() -> SmaDiagnostics:
     return SmaDiagnostics(
         sma_current=None,
@@ -752,6 +1228,7 @@ def evaluate_pullback_signals(
                 sma_200=_empty_backtest_summary(),
             ),
             statistical_bounce=empty_statistical_bounce(),
+            macd_probability=empty_macd_probability(),
         )
 
     closes = [c.close for c in valid_candles]
@@ -809,6 +1286,14 @@ def evaluate_pullback_signals(
         macd_histogram,
         prev_macd_hist,
     )
+    macd_probability = calculate_macd_probability_analysis(
+        valid_candles,
+        closes,
+        macd_series,
+        sig_series,
+        hist_series,
+        atr_14,
+    )
 
     return SmaEvaluation(
         valid_candles_count=len(valid_candles),
@@ -836,4 +1321,5 @@ def evaluate_pullback_signals(
         is_golden_cross=is_golden_cross,
         backtest=backtest,
         statistical_bounce=statistical_bounce,
+        macd_probability=macd_probability,
     )

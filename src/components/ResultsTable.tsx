@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -18,6 +19,7 @@ import {
   Star,
 } from 'lucide-react';
 import type {
+  MacdProbMetricOption,
   MarketId,
   ScanStatus,
   SmaFilter,
@@ -30,6 +32,8 @@ import type {
   Timeframe,
 } from '../types/market';
 import {
+  getMacdHorizonProbability,
+  getMacdProbabilityPct,
   getStatisticalHorizonStats,
   getStatisticalProbabilityPct,
 } from '../utils/indicators';
@@ -65,6 +69,9 @@ interface ResultsTableProps {
   statModel: StatModelOption;
   statHorizon: StatHorizon;
   statMinProb: number;
+  macdMetric: MacdProbMetricOption;
+  macdHorizon: StatHorizon;
+  macdMinProb: number;
 }
 
 function formatPrice(value: number | null, symbol: '€' | '$'): string {
@@ -230,6 +237,9 @@ export function ResultsTable({
   statModel,
   statHorizon,
   statMinProb,
+  macdMetric,
+  macdHorizon,
+  macdMinProb,
 }: ResultsTableProps) {
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -299,6 +309,28 @@ export function ResultsTable({
           <BarChart3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>
             {prob.toFixed(1)}% · {conf}
+          </span>
+        </div>
+      );
+    }
+
+    if (strategy === 'MACD_PROBABILITY') {
+      const mp = row.macdProbability;
+      const prob = getMacdProbabilityPct(mp, macdMetric, macdHorizon);
+      const colorCls =
+        mp.isPoint1Plus2Setup || prob >= 65
+          ? 'text-[#0F766E]'
+          : mp.isCrossBelowZeroNow ||
+              mp.recentCrossBelowZeroBars !== null ||
+              mp.hasBullishDivergenceNow ||
+              prob >= 55
+            ? 'text-[#1D4ED8]'
+            : 'text-[#64748B]';
+      return (
+        <div className={`inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums ${colorCls}`}>
+          <Activity className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {mp.activeRegimeLabel} · {prob.toFixed(1)}%
           </span>
         </div>
       );
@@ -381,7 +413,9 @@ export function ResultsTable({
                 ? `Modo C: Pullback ±${proximityThresholdPct.toFixed(1)}% + Cruce MACD ↑`
                 : strategy === 'STATISTICAL_AGENT'
                   ? `Modo D: Agente Estadístico (+${statHorizon}v · ≥${statMinProb}%)`
-                  : 'Toque y Rebote Estricto'}
+                  : strategy === 'MACD_PROBABILITY'
+                    ? `Modo E: Probabilidad MACD (+${macdHorizon}v · ≥${macdMinProb}%)`
+                    : 'Toque y Rebote Estricto'}
           </span>
           {scannedCount > 0 && (
             <>
@@ -639,6 +673,18 @@ export function ResultsTable({
                       </button>
                     </th>
                   )}
+                  {strategy === 'MACD_PROBABILITY' && (
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onSort('macdEmpiricalProb')}
+                        className="inline-flex items-center justify-end gap-1.5 hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded"
+                      >
+                        <span>Prob. MACD (%)</span>
+                        {renderSortIcon('macdEmpiricalProb')}
+                      </button>
+                    </th>
+                  )}
                   <th className="py-2.5 px-3 whitespace-nowrap">Media</th>
                   <th className="py-2.5 pl-3 pr-5 whitespace-nowrap">Estado</th>
                 </tr>
@@ -823,6 +869,43 @@ export function ResultsTable({
                                   ? `${hStats.avgReturnPct >= 0 ? '+' : ''}${hStats.avgReturnPct.toFixed(2)}%`
                                   : '—'}{' '}
                                 · n={hStats.sampleSize}
+                              </span>
+                            </div>
+                          </td>
+                        );
+                      })()}
+                      {strategy === 'MACD_PROBABILITY' && (() => {
+                        const mp = row.macdProbability;
+                        const probPct = getMacdProbabilityPct(
+                          mp,
+                          macdMetric,
+                          macdHorizon
+                        );
+                        const h = getMacdHorizonProbability(mp, macdHorizon);
+                        const dist =
+                          h.jointDist.sampleSize > 0
+                            ? h.jointDist
+                            : h.allCrossDist;
+                        return (
+                          <td className="py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                            <div className="inline-flex flex-col items-end leading-tight">
+                              <span
+                                className={`font-bold ${
+                                  probPct >= 65
+                                    ? 'text-[#0F766E]'
+                                    : probPct >= 55
+                                      ? 'text-[#1D4ED8]'
+                                      : 'text-[#64748B]'
+                                }`}
+                              >
+                                {probPct.toFixed(1)}%
+                              </span>
+                              <span className="text-[10px] text-[#64748B]">
+                                Ret:{' '}
+                                {dist.meanReturnPct !== null
+                                  ? `${dist.meanReturnPct >= 0 ? '+' : ''}${dist.meanReturnPct.toFixed(2)}%`
+                                  : '—'}{' '}
+                                · n={dist.sampleSize}
                               </span>
                             </div>
                           </td>

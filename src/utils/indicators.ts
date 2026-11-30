@@ -1,5 +1,10 @@
 import type {
   BacktestSmaSummary,
+  MacdConditionFilter,
+  MacdConditionalDistribution,
+  MacdHorizonProbability,
+  MacdProbMetricOption,
+  MacdProbabilityAnalysis,
   OHLCVCandle,
   PullbackBacktestStats,
   SmaDiagnostics,
@@ -744,6 +749,451 @@ export function getStatisticalExpectedReturnPct(
   return getStatisticalHorizonStats(stats, horizon).avgReturnPct;
 }
 
+function emptyMacdDistribution(): MacdConditionalDistribution {
+  return {
+    sampleSize: 0,
+    winsCount: 0,
+    empiricalWinRatePct: null,
+    bayesianProbPct: 50,
+    wilsonLower95Pct: 0,
+    meanReturnPct: null,
+    medianReturnPct: null,
+    p25ReturnPct: null,
+    p75ReturnPct: null,
+    profitFactor: null,
+  };
+}
+
+function emptyMacdHorizon(horizonBars: StatHorizon): MacdHorizonProbability {
+  return {
+    horizonBars,
+    allCrossDist: emptyMacdDistribution(),
+    belowZeroCrossDist: emptyMacdDistribution(),
+    divergenceDist: emptyMacdDistribution(),
+    jointDist: emptyMacdDistribution(),
+    empiricalUpProbPct: 50,
+    rawEmpiricalUpPct: null,
+  };
+}
+
+export function emptyMacdProbability(): MacdProbabilityAnalysis {
+  return {
+    isBelowZero: false,
+    isCrossBelowZeroNow: false,
+    recentCrossBelowZeroBars: null,
+    hasBullishDivergenceNow: false,
+    isPoint1Plus2Setup: false,
+    macdNormalizedAtr: null,
+    histogramAcceleration: false,
+    activeRegimeLabel: 'Sin historial',
+    horizon3: emptyMacdHorizon(3),
+    horizon5: emptyMacdHorizon(5),
+    horizon10: emptyMacdHorizon(10),
+    confidenceLabel: 'BAJA',
+  };
+}
+
+function quantileSorted(sorted: number[], q: number): number | null {
+  if (sorted.length === 0) return null;
+  if (sorted.length === 1) return sorted[0];
+  const pos = q * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+
+function summarizeMacdReturns(returns: number[]): MacdConditionalDistribution {
+  const sampleSize = returns.length;
+  if (sampleSize === 0) return emptyMacdDistribution();
+
+  let winsCount = 0;
+  let sumAll = 0;
+  let sumPos = 0;
+  let sumNegAbs = 0;
+
+  for (const r of returns) {
+    sumAll += r;
+    if (r > 0) {
+      winsCount += 1;
+      sumPos += r;
+    } else if (r < 0) {
+      sumNegAbs += Math.abs(r);
+    }
+  }
+
+  const sorted = [...returns].sort((a, b) => a - b);
+  const empiricalWinRatePct = (winsCount / sampleSize) * 100;
+  const bayesianProbPct = ((winsCount + 2) / (sampleSize + 4)) * 100;
+  const wilsonLower95Pct = wilsonLowerBoundPct(winsCount, sampleSize, 1.96);
+  const meanReturnPct = sumAll / sampleSize;
+  const medianReturnPct = quantileSorted(sorted, 0.5);
+  const p25ReturnPct = quantileSorted(sorted, 0.25);
+  const p75ReturnPct = quantileSorted(sorted, 0.75);
+  const profitFactor =
+    sumNegAbs > 1e-6
+      ? Math.min(9.99, sumPos / sumNegAbs)
+      : sumPos > 0
+        ? 9.99
+        : null;
+
+  return {
+    sampleSize,
+    winsCount,
+    empiricalWinRatePct,
+    bayesianProbPct,
+    wilsonLower95Pct,
+    meanReturnPct,
+    medianReturnPct,
+    p25ReturnPct,
+    p75ReturnPct,
+    profitFactor,
+  };
+}
+
+export function calculateMacdProbabilityAnalysis(
+  validCandles: OHLCVCandle[],
+  closes: number[],
+  macdLineSeries: Array<number | null>,
+  signalSeries: Array<number | null>,
+  histogramSeries: Array<number | null>,
+  atr14: number | null
+): MacdProbabilityAnalysis {
+  const n = validCandles.length;
+  if (n < 40) {
+    return emptyMacdProbability();
+  }
+
+  const isCrossAt = (idx: number): boolean => {
+    if (idx < 1) return false;
+    const m = macdLineSeries[idx];
+    const s = signalSeries[idx];
+    const pm = macdLineSeries[idx - 1];
+    const ps = signalSeries[idx - 1];
+    return (
+      m !== null &&
+      s !== null &&
+      pm !== null &&
+      ps !== null &&
+      pm <= ps &&
+      m > s
+    );
+  };
+
+  const isCrossBelowZeroAt = (idx: number): boolean => {
+    const m = macdLineSeries[idx];
+    return isCrossAt(idx) && m !== null && m < 0;
+  };
+
+  const divFlags: boolean[] = new Array(n).fill(false);
+  let lastDivIdx = -999;
+
+  for (let i = 35; i < n; i++) {
+    const curM = macdLineSeries[i];
+    const prevM = macdLineSeries[i - 1];
+    const curH = histogramSeries[i];
+    const prevH = histogramSeries[i - 1];
+    if (curM === null || prevM === null || curH === null || prevH === null) {
+      continue;
+    }
+
+    let priorLow = Infinity;
+    let priorMacd = Infinity;
+    let priorHist = Infinity;
+    let priorCount = 0;
+    for (let j = i - 24; j <= i - 6; j++) {
+      const mj = macdLineSeries[j];
+      const hj = histogramSeries[j];
+      if (mj !== null && hj !== null) {
+        if (validCandles[j].low < priorLow) priorLow = validCandles[j].low;
+        if (mj < priorMacd) priorMacd = mj;
+        if (hj < priorHist) priorHist = hj;
+        priorCount += 1;
+      }
+    }
+
+    let recentLow = Infinity;
+    let recentMacd = Infinity;
+    let recentHist = Infinity;
+    let recentCount = 0;
+    for (let j = i - 4; j <= i; j++) {
+      const mj = macdLineSeries[j];
+      const hj = histogramSeries[j];
+      if (mj !== null && hj !== null) {
+        if (validCandles[j].low < recentLow) recentLow = validCandles[j].low;
+        if (mj < recentMacd) recentMacd = mj;
+        if (hj < recentHist) recentHist = hj;
+        recentCount += 1;
+      }
+    }
+
+    if (priorCount < 10 || recentCount < 3) continue;
+
+    const priceLowerOrEqual = recentLow <= priorLow * 1.003;
+    const oscHigherTrough =
+      priorMacd < 0 && (recentMacd > priorMacd || recentHist > priorHist);
+    const turningUp = curH > prevH || curM > prevM;
+
+    if (priceLowerOrEqual && oscHigherTrough && turningUp && i - lastDivIdx >= 3) {
+      divFlags[i] = true;
+      lastDivIdx = i;
+    }
+  }
+
+  const jointFlags: boolean[] = new Array(n).fill(false);
+  let lastJointIdx = -999;
+  for (let i = 35; i < n; i++) {
+    if ((isCrossBelowZeroAt(i) || divFlags[i]) && i - lastJointIdx >= 3) {
+      jointFlags[i] = true;
+      lastJointIdx = i;
+    }
+  }
+
+  const curMacd = macdLineSeries[n - 1];
+  const curSig = signalSeries[n - 1];
+  const curHist = histogramSeries[n - 1];
+  const prevHist = histogramSeries[n - 2];
+
+  const isBelowZero = curMacd !== null && curMacd < 0;
+  const isCrossBelowZeroNow = isCrossBelowZeroAt(n - 1);
+  let recentCrossBelowZeroBars: number | null = null;
+  for (let offset = 0; offset <= 5; offset++) {
+    if (n - 1 - offset >= 0 && isCrossBelowZeroAt(n - 1 - offset)) {
+      recentCrossBelowZeroBars = offset;
+      break;
+    }
+  }
+
+  let hasBullishDivergenceNow = false;
+  for (let k = Math.max(35, n - 3); k < n; k++) {
+    if (divFlags[k]) {
+      hasBullishDivergenceNow = true;
+      break;
+    }
+  }
+
+  const isPoint1Plus2Setup =
+    recentCrossBelowZeroBars !== null && hasBullishDivergenceNow;
+  const histogramAcceleration =
+    curHist !== null && prevHist !== null && curHist > prevHist;
+  const isMacdBullish =
+    curMacd !== null && curSig !== null && curMacd > curSig;
+  const isMacdCrossNow = isCrossAt(n - 1);
+
+  const macdNormalizedAtr =
+    curMacd !== null && atr14 !== null && atr14 > 0 ? curMacd / atr14 : null;
+
+  let activeRegimeLabel = 'MACD bajista';
+  if (isPoint1Plus2Setup) {
+    activeRegimeLabel = 'Cruce < 0 + Divergencia';
+  } else if (isCrossBelowZeroNow) {
+    activeRegimeLabel = 'Cruce alcista < 0';
+  } else if (recentCrossBelowZeroBars !== null) {
+    activeRegimeLabel = 'Cruce < 0 reciente';
+  } else if (hasBullishDivergenceNow) {
+    activeRegimeLabel = 'Divergencia alcista';
+  } else if (isBelowZero && histogramAcceleration) {
+    activeRegimeLabel = 'Giro MACD < 0';
+  } else if (isMacdBullish) {
+    activeRegimeLabel = 'MACD alcista';
+  }
+
+  const buildHorizon = (horizonBars: StatHorizon): MacdHorizonProbability => {
+    const endIdx = n - 1 - horizonBars;
+    const allCrossReturns: number[] = [];
+    const belowZeroReturns: number[] = [];
+    const divergenceReturns: number[] = [];
+    const jointReturns: number[] = [];
+
+    for (let i = 35; i <= endIdx; i++) {
+      const c = closes[i];
+      if (c <= 0) continue;
+      const fwdRetPct = ((closes[i + horizonBars] - c) / c) * 100;
+
+      if (isCrossAt(i)) {
+        allCrossReturns.push(fwdRetPct);
+      }
+      if (isCrossBelowZeroAt(i)) {
+        belowZeroReturns.push(fwdRetPct);
+      }
+      if (divFlags[i]) {
+        divergenceReturns.push(fwdRetPct);
+      }
+      if (jointFlags[i]) {
+        jointReturns.push(fwdRetPct);
+      }
+    }
+
+    const allCrossDist = summarizeMacdReturns(allCrossReturns);
+    const belowZeroCrossDist = summarizeMacdReturns(belowZeroReturns);
+    const divergenceDist = summarizeMacdReturns(divergenceReturns);
+    const jointDist = summarizeMacdReturns(jointReturns);
+
+    const p1 = allCrossDist.bayesianProbPct;
+    const p2a = belowZeroCrossDist.bayesianProbPct;
+    const p2b = divergenceDist.bayesianProbPct;
+    const pJoint = jointDist.bayesianProbPct;
+
+    let rawEmpiricalUpPct: number | null = allCrossDist.empiricalWinRatePct;
+    let empiricalUpProbPct = 50;
+
+    if (isPoint1Plus2Setup) {
+      rawEmpiricalUpPct =
+        jointDist.empiricalWinRatePct ??
+        belowZeroCrossDist.empiricalWinRatePct ??
+        divergenceDist.empiricalWinRatePct ??
+        allCrossDist.empiricalWinRatePct;
+      empiricalUpProbPct = clamp(
+        0.55 * pJoint +
+          0.25 * p2a +
+          0.2 * p2b +
+          (isCrossBelowZeroNow ? 6 : 3) +
+          (histogramAcceleration ? 2.5 : 0),
+        5,
+        95
+      );
+    } else if (isCrossBelowZeroNow || recentCrossBelowZeroBars !== null) {
+      rawEmpiricalUpPct =
+        belowZeroCrossDist.empiricalWinRatePct ??
+        jointDist.empiricalWinRatePct ??
+        allCrossDist.empiricalWinRatePct;
+      empiricalUpProbPct = clamp(
+        0.55 * p2a +
+          0.3 * pJoint +
+          0.15 * p1 +
+          (isCrossBelowZeroNow ? 4 : 1.5) +
+          (histogramAcceleration ? 2 : 0),
+        5,
+        95
+      );
+    } else if (hasBullishDivergenceNow) {
+      rawEmpiricalUpPct =
+        divergenceDist.empiricalWinRatePct ??
+        jointDist.empiricalWinRatePct ??
+        allCrossDist.empiricalWinRatePct;
+      empiricalUpProbPct = clamp(
+        0.55 * p2b +
+          0.3 * pJoint +
+          0.15 * p1 +
+          (histogramAcceleration ? 4 : 1),
+        5,
+        95
+      );
+    } else if (isBelowZero && histogramAcceleration) {
+      rawEmpiricalUpPct =
+        jointDist.empiricalWinRatePct ?? allCrossDist.empiricalWinRatePct;
+      empiricalUpProbPct = clamp(0.45 * pJoint + 0.35 * p1 + 0.2 * 54, 5, 95);
+    } else if (isMacdBullish) {
+      rawEmpiricalUpPct = allCrossDist.empiricalWinRatePct;
+      empiricalUpProbPct = clamp(
+        0.65 * p1 + 0.35 * (isMacdCrossNow ? 58 : 52),
+        5,
+        95
+      );
+    } else {
+      rawEmpiricalUpPct = allCrossDist.empiricalWinRatePct;
+      empiricalUpProbPct = clamp(
+        0.55 * p1 + 0.45 * (isBelowZero ? 42 : 45),
+        5,
+        95
+      );
+    }
+
+    return {
+      horizonBars,
+      allCrossDist,
+      belowZeroCrossDist,
+      divergenceDist,
+      jointDist,
+      empiricalUpProbPct,
+      rawEmpiricalUpPct,
+    };
+  };
+
+  const horizon3 = buildHorizon(3);
+  const horizon5 = buildHorizon(5);
+  const horizon10 = buildHorizon(10);
+
+  let confidenceLabel: MacdProbabilityAnalysis['confidenceLabel'] = 'BAJA';
+  const jointN5 = horizon5.jointDist.sampleSize;
+  const allN5 = horizon5.allCrossDist.sampleSize;
+  if (jointN5 >= 12 && horizon5.empiricalUpProbPct >= 65) {
+    confidenceLabel = 'ALTA';
+  } else if (
+    (jointN5 >= 6 || allN5 >= 12) &&
+    horizon5.empiricalUpProbPct >= 55
+  ) {
+    confidenceLabel = 'MEDIA';
+  } else if (jointN5 >= 3 || allN5 >= 6) {
+    confidenceLabel = 'MODERADA';
+  }
+
+  return {
+    isBelowZero,
+    isCrossBelowZeroNow,
+    recentCrossBelowZeroBars,
+    hasBullishDivergenceNow,
+    isPoint1Plus2Setup,
+    macdNormalizedAtr,
+    histogramAcceleration,
+    activeRegimeLabel,
+    horizon3,
+    horizon5,
+    horizon10,
+    confidenceLabel,
+  };
+}
+
+export function getMacdHorizonProbability(
+  stats: MacdProbabilityAnalysis,
+  horizon: StatHorizon
+): MacdHorizonProbability {
+  if (horizon === 3) return stats.horizon3;
+  if (horizon === 10) return stats.horizon10;
+  return stats.horizon5;
+}
+
+export function getMacdProbabilityPct(
+  stats: MacdProbabilityAnalysis,
+  metric: MacdProbMetricOption,
+  horizon: StatHorizon
+): number {
+  const h = getMacdHorizonProbability(stats, horizon);
+  switch (metric) {
+    case 'RAW_EMPIRICAL':
+      return h.rawEmpiricalUpPct ?? h.empiricalUpProbPct;
+    case 'BELOW_ZERO_CROSS':
+      return h.belowZeroCrossDist.bayesianProbPct;
+    case 'DIVERGENCE':
+      return h.divergenceDist.bayesianProbPct;
+    case 'EMPIRICAL_JOINT':
+    default:
+      return h.empiricalUpProbPct;
+  }
+}
+
+export function matchesMacdConditionFilter(
+  stats: MacdProbabilityAnalysis,
+  filter: MacdConditionFilter
+): boolean {
+  switch (filter) {
+    case 'BELOW_ZERO_CROSS':
+      return stats.isCrossBelowZeroNow || stats.recentCrossBelowZeroBars !== null;
+    case 'DIVERGENCE':
+      return stats.hasBullishDivergenceNow;
+    case 'JOINT_SIGNALS':
+      return (
+        stats.isPoint1Plus2Setup ||
+        stats.isCrossBelowZeroNow ||
+        stats.recentCrossBelowZeroBars !== null ||
+        stats.hasBullishDivergenceNow
+      );
+    case 'ALL':
+    default:
+      return true;
+  }
+}
+
 function emptyDiagnostics(): SmaDiagnostics {
   return {
     smaCurrent: null,
@@ -890,6 +1340,7 @@ export function evaluatePullbackSignals(
         sma200: emptyBacktestSummary(),
       },
       statisticalBounce: emptyStatisticalBounce(),
+      macdProbability: emptyMacdProbability(),
     };
   }
 
@@ -964,6 +1415,14 @@ export function evaluatePullbackSignals(
     macdHistogram,
     prevMacdHist
   );
+  const macdProbability = calculateMacdProbabilityAnalysis(
+    validCandles,
+    closes,
+    macdSeries.macdLine,
+    macdSeries.signalLine,
+    macdSeries.histogram,
+    atr14
+  );
 
   return {
     validCandlesCount: validCandles.length,
@@ -991,5 +1450,6 @@ export function evaluatePullbackSignals(
     isGoldenCross,
     backtest,
     statisticalBounce,
+    macdProbability,
   };
 }

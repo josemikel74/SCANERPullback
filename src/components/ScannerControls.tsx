@@ -289,6 +289,17 @@ export function ScannerControls({
             >
               Modo D: Agente Estadístico
             </button>
+            <button
+              type="button"
+              onClick={() => onStrategyChange('MACD_PROBABILITY')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                strategy === 'MACD_PROBABILITY'
+                  ? 'bg-[#F0FDFA] text-[#0F766E] shadow-xs border border-[#99F6E4]'
+                  : 'text-[#64748B] hover:text-[#0F172A] border border-transparent'
+              }`}
+            >
+              Modo E: Probabilidad MACD
+            </button>
           </div>
 
           {(strategy === 'PROXIMITY' || strategy === 'PULLBACK_MACD') && (

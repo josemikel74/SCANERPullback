@@ -25,6 +25,8 @@ if (
     not in getattr(getattr(_indicators_mod, "SmaEvaluation", None), "__dataclass_fields__", {})
     or "statistical_bounce"
     not in getattr(getattr(_indicators_mod, "SmaEvaluation", None), "__dataclass_fields__", {})
+    or "macd_probability"
+    not in getattr(getattr(_indicators_mod, "SmaEvaluation", None), "__dataclass_fields__", {})
 ):
     _indicators_mod = importlib.reload(_indicators_mod)
 
@@ -37,6 +39,10 @@ sanitize_candles = _indicators_mod.sanitize_candles
 empty_statistical_bounce = _indicators_mod.empty_statistical_bounce
 get_statistical_horizon_stats = _indicators_mod.get_statistical_horizon_stats
 get_statistical_probability_pct = _indicators_mod.get_statistical_probability_pct
+empty_macd_probability = _indicators_mod.empty_macd_probability
+get_macd_horizon_probability = _indicators_mod.get_macd_horizon_probability
+get_macd_probability_pct = _indicators_mod.get_macd_probability_pct
+matches_macd_condition_filter = _indicators_mod.matches_macd_condition_filter
 
 from streamlit_core.tickers_data import (
     ALL_MASTER_TICKERS,
@@ -397,6 +403,10 @@ def evaluate_cached_market(
         if stat_bounce is None:
             stat_bounce = empty_statistical_bounce()
 
+        macd_prob = getattr(eval_out, "macd_probability", None)
+        if macd_prob is None:
+            macd_prob = empty_macd_probability()
+
         rows.append(
             {
                 "ticker": ticker,
@@ -434,6 +444,7 @@ def evaluate_cached_market(
                 "is_golden_cross": bool(getattr(eval_out, "is_golden_cross", False)),
                 "backtest": eval_out.backtest,
                 "stat_bounce": stat_bounce,
+                "macd_prob": macd_prob,
                 "candles": valid_candles,
                 "volume_ratio": vol_ratio,
                 "valid_candles": getattr(eval_out, "valid_candles_count", len(valid_candles)),
@@ -464,7 +475,9 @@ def get_strategy_mode(label: str) -> str:
         return "BOUNCE"
     if label.startswith("Modo C"):
         return "PULLBACK_MACD"
-    return "STATISTICAL_AGENT"
+    if label.startswith("Modo D"):
+        return "STATISTICAL_AGENT"
+    return "MACD_PROBABILITY"
 
 
 def get_strategy_matches(row: Dict[str, Any], strategy_mode: str) -> tuple[bool, bool]:
@@ -475,6 +488,12 @@ def get_strategy_matches(row: Dict[str, Any], strategy_mode: str) -> tuple[bool,
     if strategy_mode == "STATISTICAL_AGENT":
         sb = row.get("stat_bounce") or empty_statistical_bounce()
         has_prob = sb.composite_prob_5_pct >= 55.0
+        return has_prob and bool(row["prox_50"] or row["bounce_50"]), has_prob and bool(
+            row["prox_200"] or row["bounce_200"]
+        )
+    if strategy_mode == "MACD_PROBABILITY":
+        mp = row.get("macd_prob") or empty_macd_probability()
+        has_prob = mp.horizon_5.empirical_up_prob_pct >= 55.0
         return has_prob and bool(row["prox_50"] or row["bounce_50"]), has_prob and bool(
             row["prox_200"] or row["bounce_200"]
         )
@@ -500,6 +519,32 @@ STAT_MODEL_OPTIONS = {
     },
 }
 
+MACD_PROB_METRIC_OPTIONS = {
+    "EMPIRICAL_JOINT": {
+        "label": "Síntesis Punto 1 + 2 (%)",
+        "desc": "Probabilidad empírica Bayes Beta(2,2) combinando cruce MACD, cruce < 0 y divergencia alcista",
+    },
+    "RAW_EMPIRICAL": {
+        "label": "Prob. Empírica Pura (%)",
+        "desc": "Frecuencia empírica histórica directa de cierre alcista tras el régimen MACD condicional activo",
+    },
+    "BELOW_ZERO_CROSS": {
+        "label": "Cruce Alcista < 0 (%)",
+        "desc": "Distribución condicional histórica exclusiva de cruces alcistas MACD con MACD < 0",
+    },
+    "DIVERGENCE": {
+        "label": "Divergencia Alcista (%)",
+        "desc": "Distribución condicional histórica de divergencias alcistas con mínimo MACD < 0",
+    },
+}
+
+MACD_CONDITION_OPTIONS = {
+    "ALL": "Todas las acciones",
+    "JOINT_SIGNALS": "Cruce < 0 y/o Divergencia",
+    "BELOW_ZERO_CROSS": "Solo Cruce alcista < 0",
+    "DIVERGENCE": "Solo Divergencia alcista",
+}
+
 
 def build_excel_es_csv(
     rows: List[Dict[str, Any]],
@@ -507,6 +552,8 @@ def build_excel_es_csv(
     timeframe: str,
     stat_model: str = "COMPOSITE",
     stat_horizon: int = 5,
+    macd_metric: str = "EMPIRICAL_JOINT",
+    macd_horizon: int = 5,
 ) -> bytes:
     def fmt_es(val: Optional[float]) -> str:
         if val is None:
@@ -540,6 +587,9 @@ def build_excel_es_csv(
         "Z-Score (20)",
         "Retorno Esperado (%)",
         "Confianza Estadistica",
+        "Prob. MACD (%)",
+        "Emp. Pura MACD (%)",
+        "Regimen MACD",
         "Velas Validas",
         "Media Objetivo",
     ]
@@ -553,6 +603,9 @@ def build_excel_es_csv(
         sb = r.get("stat_bounce") or empty_statistical_bounce()
         h_stats = get_statistical_horizon_stats(sb, stat_horizon)
         prob_active = get_statistical_probability_pct(sb, stat_model, stat_horizon)
+        mp = r.get("macd_prob") or empty_macd_probability()
+        mp_h = get_macd_horizon_probability(mp, macd_horizon)
+        mp_prob = get_macd_probability_pct(mp, macd_metric, macd_horizon)
         lines.append(
             ";".join(
                 [
@@ -582,6 +635,9 @@ def build_excel_es_csv(
                     fmt_es(sb.z_score_20),
                     fmt_es(h_stats.avg_return_pct),
                     sb.confidence_label,
+                    fmt_es(mp_prob),
+                    fmt_es(mp_h.raw_empirical_up_pct),
+                    f'"{mp.active_regime_label}"',
                     str(r["valid_candles"]),
                     r["media_badge"],
                 ]
@@ -768,6 +824,7 @@ def main() -> None:
                     "Modo B: Toque y Rebote Estricto",
                     "Modo C: Pullback + Cruce MACD",
                     "Modo D: Agente Estadístico",
+                    "Modo E: Probabilidad MACD",
                 ],
                 horizontal=True,
                 key="selected_strategy",
@@ -871,6 +928,12 @@ def main() -> None:
                                 wl_stat_horizon = int(st.session_state.get("stat_horizon_select", 5))
                                 wl_prob = get_statistical_probability_pct(sb_wl, wl_stat_model, wl_stat_horizon)
                                 sig_lbl = f"Prob. {wl_prob:.1f}% ({sb_wl.confidence_label})"
+                            elif strategy_mode == "MACD_PROBABILITY":
+                                mp_wl = er.get("macd_prob") or empty_macd_probability()
+                                wl_macd_metric = str(st.session_state.get("macd_metric_select", "EMPIRICAL_JOINT"))
+                                wl_macd_horizon = int(st.session_state.get("macd_horizon_select", 5))
+                                wl_macd_prob = get_macd_probability_pct(mp_wl, wl_macd_metric, wl_macd_horizon)
+                                sig_lbl = f"MACD {wl_macd_prob:.1f}% · {mp_wl.active_regime_label}"
                             elif strategy_mode == "PULLBACK_MACD":
                                 sig_lbl = (
                                     "Confluencia + MACD ↑"
@@ -1012,6 +1075,16 @@ def main() -> None:
                             f"Confianza {sb_w.confidence_label} · Z {sb_w.z_score_20:+.2f}"
                             if sb_w.z_score_20 is not None
                             else f"Confianza {sb_w.confidence_label}",
+                        )
+                    elif strategy_mode == "MACD_PROBABILITY":
+                        mp_w = wl_target.get("macd_prob") or empty_macd_probability()
+                        w_macd_metric = str(st.session_state.get("macd_metric_select", "EMPIRICAL_JOINT"))
+                        w_macd_horizon = int(st.session_state.get("macd_horizon_select", 5))
+                        w_macd_prob = get_macd_probability_pct(mp_w, w_macd_metric, w_macd_horizon)
+                        wm6.metric(
+                            f"Prob. MACD (+{w_macd_horizon}v)",
+                            f"{w_macd_prob:.1f}%",
+                            f"{mp_w.active_regime_label} · Conf. {mp_w.confidence_label}",
                         )
                     else:
                         if strategy_mode == "PULLBACK_MACD":
@@ -1181,6 +1254,11 @@ def main() -> None:
         stat_min_prob = float(st.session_state.get("stat_min_prob_select", 60))
         stat_global_scope = bool(st.session_state.get("stat_global_scope_cb", True))
 
+        macd_metric = str(st.session_state.get("macd_metric_select", "EMPIRICAL_JOINT"))
+        macd_horizon = int(st.session_state.get("macd_horizon_select", 5))
+        macd_condition = str(st.session_state.get("macd_condition_select", "ALL"))
+        macd_min_prob = float(st.session_state.get("macd_min_prob_select", 55))
+
         if strategy_mode == "STATISTICAL_AGENT":
             with st.container(border=True):
                 st.markdown("#### Modo D · Agente Estadístico y Probabilidades de Rebote al Alza (%)")
@@ -1268,6 +1346,100 @@ def main() -> None:
                     g_status.empty()
                     st.rerun()
 
+        elif strategy_mode == "MACD_PROBABILITY":
+            with st.container(border=True):
+                st.markdown("#### Modo E · Agente Cuantitativo de Probabilidad MACD (12, 26, 9)")
+                st.caption(
+                    "Punto 1: enfoque probabilístico sobre MACD · Punto 2: distribución condicional con cruce alcista < 0 "
+                    "y divergencia alcista · Punto 1 + 2: probabilidad empírica (%) de subida."
+                )
+                me_c1, me_c2, me_c3, me_c4, me_c5, me_c6 = st.columns([1.5, 0.9, 1.3, 0.9, 1.1, 1.3])
+                with me_c1:
+                    macd_metric = st.selectbox(
+                        "Métrica MACD (%)",
+                        options=list(MACD_PROB_METRIC_OPTIONS.keys()),
+                        format_func=lambda k: MACD_PROB_METRIC_OPTIONS[k]["label"],
+                        key="macd_metric_select",
+                    )
+                with me_c2:
+                    macd_horizon = st.selectbox(
+                        "Horizonte MACD",
+                        options=[3, 5, 10],
+                        index=1,
+                        format_func=lambda h: f"+{h} velas",
+                        key="macd_horizon_select",
+                    )
+                with me_c3:
+                    macd_condition = st.selectbox(
+                        "Condición MACD",
+                        options=list(MACD_CONDITION_OPTIONS.keys()),
+                        format_func=lambda k: MACD_CONDITION_OPTIONS[k],
+                        key="macd_condition_select",
+                    )
+                with me_c4:
+                    macd_min_prob = float(
+                        st.selectbox(
+                            "Prob. mínima (%)",
+                            options=[0, 55, 60, 65, 70, 75],
+                            index=1,
+                            format_func=lambda p: "Todas (≥ 0%)" if p == 0 else f"≥ {p}%",
+                            key="macd_min_prob_select",
+                        )
+                    )
+                with me_c5:
+                    st.write("")
+                    stat_global_scope = st.checkbox(
+                        "Toda la plataforma en caché",
+                        value=True,
+                        key="stat_global_scope_cb",
+                    )
+                with me_c6:
+                    st.write("")
+                    macd_scan_all_clicked = st.button(
+                        f"Analizar Plataforma ({len(ALL_MASTER_TICKERS)})",
+                        type="primary",
+                        use_container_width=True,
+                        key="macd_scan_all_btn",
+                    )
+
+                st.caption(f"Criterio activo: {MACD_PROB_METRIC_OPTIONS[macd_metric]['desc']}")
+
+                if macd_scan_all_clicked:
+                    st.session_state.stop_requested = False
+                    st.session_state.last_scan_status = "SCANNING"
+                    m_prog = st.progress(
+                        0,
+                        text=f"Analizando 0 de {len(ALL_MASTER_TICKERS)} acciones en tiempo real...",
+                    )
+                    m_status = st.empty()
+
+                    def _on_m_progress(processed: int, total: int, incidents_count: int) -> None:
+                        pct = int((processed / max(1, total)) * 100)
+                        m_prog.progress(
+                            pct,
+                            text=f"Probabilidad MACD: analizando {processed} de {total} acciones...",
+                        )
+                        if incidents_count > 0:
+                            m_status.caption(f"Incidencias de red detectadas: {incidents_count}")
+
+                    m_batch = fetch_market_batch(
+                        [t["ticker"] for t in ALL_MASTER_TICKERS],
+                        timeframe=timeframe,
+                        on_progress=_on_m_progress,
+                        should_stop=lambda: bool(st.session_state.stop_requested),
+                    )
+                    cache_platform_global_results(
+                        m_batch["results"],
+                        m_batch["incidents"],
+                        timeframe,
+                    )
+                    st.session_state.last_scan_status = (
+                        "STOPPED" if m_batch["aborted"] else "COMPLETED"
+                    )
+                    m_prog.empty()
+                    m_status.empty()
+                    st.rerun()
+
         if stop_clicked:
             st.session_state.stop_requested = True
             st.session_state.last_scan_status = "STOPPED"
@@ -1305,9 +1477,13 @@ def main() -> None:
             status_placeholder.empty()
 
         cache_entry = get_valid_cache_entry(market_id, timeframe)
+        is_global_platform_mode = (
+            strategy_mode in ("STATISTICAL_AGENT", "MACD_PROBABILITY")
+            and stat_global_scope
+        )
         platform_merged_map = (
             get_all_cached_platform_responses(timeframe)
-            if (strategy_mode == "STATISTICAL_AGENT" and stat_global_scope)
+            if is_global_platform_mode
             else {}
         )
 
@@ -1318,16 +1494,22 @@ def main() -> None:
                     f"**Monitorizar Todas ({len(ALL_MASTER_TICKERS)})** arriba o **Iniciar Escaneo** "
                     "para calcular probabilidades de rebote al alza (%) en tiempo real."
                 )
+            elif strategy_mode == "MACD_PROBABILITY":
+                st.info(
+                    f"Agente Cuantitativo MACD listo en temporalidad **{timeframe}**. Pulsa "
+                    f"**Analizar Plataforma ({len(ALL_MASTER_TICKERS)})** arriba o **Iniciar Escaneo** "
+                    "para construir la distribución condicional de retorno y probabilidad empírica (%)."
+                )
             else:
                 st.info(
                     f"Listo para escanear **{MARKETS_METADATA[market_id]['label']}** en temporalidad "
                     f"**{timeframe}**. Pulsa **Iniciar Escaneo** para descargar las series OHLC reales de Yahoo Finance."
                 )
         else:
-            if strategy_mode == "STATISTICAL_AGENT" and stat_global_scope and platform_merged_map:
+            if is_global_platform_mode and platform_merged_map:
                 t_global_start = time.perf_counter()
                 all_rows = []
-                for ticker_u, (res_obj, orig_mkt) in platform_merged_map.items():
+                for _ticker_u, (res_obj, orig_mkt) in platform_merged_map.items():
                     info = resolve_ticker_info(res_obj["ticker"])
                     eval_r, _ = evaluate_cached_market(
                         [res_obj],
@@ -1365,6 +1547,17 @@ def main() -> None:
                     )
                     if p_val >= stat_min_prob:
                         total_pullbacks += 1
+                elif strategy_mode == "MACD_PROBABILITY":
+                    if r["prox_50"] or r["bounce_50"]:
+                        sma_50_hits += 1
+                    if r["prox_200"] or r["bounce_200"]:
+                        sma_200_hits += 1
+                    mp_item = r.get("macd_prob") or empty_macd_probability()
+                    mp_val = get_macd_probability_pct(
+                        mp_item, macd_metric, macd_horizon
+                    )
+                    if matches_macd_condition_filter(mp_item, macd_condition) and mp_val >= macd_min_prob:
+                        total_pullbacks += 1
                 else:
                     m50, m200 = get_strategy_matches(r, strategy_mode)
                     if m50:
@@ -1384,7 +1577,11 @@ def main() -> None:
             k2.metric(
                 f"Prob. Rebote ≥ {int(stat_min_prob)}%"
                 if strategy_mode == "STATISTICAL_AGENT"
-                else "Pullbacks Detectados",
+                else (
+                    f"Prob. MACD ≥ {int(macd_min_prob)}%"
+                    if strategy_mode == "MACD_PROBABILITY"
+                    else "Pullbacks Detectados"
+                ),
                 str(total_pullbacks),
             )
             k3.metric("En SMA 50", str(sma_50_hits))
@@ -1420,6 +1617,10 @@ def main() -> None:
                 stat_prob = get_statistical_probability_pct(sb, stat_model, stat_horizon)
                 h_stats = get_statistical_horizon_stats(sb, stat_horizon)
 
+                mp = r.get("macd_prob") or empty_macd_probability()
+                macd_prob_val = get_macd_probability_pct(mp, macd_metric, macd_horizon)
+                macd_h_obj = get_macd_horizon_probability(mp, macd_horizon)
+
                 if strategy_mode == "STATISTICAL_AGENT":
                     if sma_filter_label == "SMA 50" and r["sma_50"] is None:
                         continue
@@ -1430,6 +1631,16 @@ def main() -> None:
                     media_badge = f"Prob. {stat_prob:.1f}% ({sb.confidence_label})"
                     m50 = r["prox_50"] or r["bounce_50"]
                     m200 = r["prox_200"] or r["bounce_200"]
+                elif strategy_mode == "MACD_PROBABILITY":
+                    if sma_filter_label == "SMA 50" and r["sma_50"] is None:
+                        continue
+                    if sma_filter_label == "SMA 200" and r["sma_200"] is None:
+                        continue
+                    if not matches_macd_condition_filter(mp, macd_condition):
+                        continue
+                    if not show_all and macd_prob_val < macd_min_prob:
+                        continue
+                    media_badge = f"MACD {macd_prob_val:.1f}% · {mp.active_regime_label}"
                 else:
                     m50, m200 = get_strategy_matches(r, strategy_mode)
 
@@ -1473,10 +1684,14 @@ def main() -> None:
                 enriched["display_atr_dist"] = atr_dist
                 enriched["stat_prob"] = stat_prob
                 enriched["stat_h_stats"] = h_stats
+                enriched["macd_prob_val"] = macd_prob_val
+                enriched["macd_h_obj"] = macd_h_obj
                 filtered_rows.append(enriched)
 
             if strategy_mode == "STATISTICAL_AGENT":
                 filtered_rows.sort(key=lambda item: (-item["stat_prob"], item["min_dist"]))
+            elif strategy_mode == "MACD_PROBABILITY":
+                filtered_rows.sort(key=lambda item: (-item["macd_prob_val"], item["min_dist"]))
             else:
                 filtered_rows.sort(key=lambda item: item["min_dist"])
 
@@ -1514,6 +1729,59 @@ def main() -> None:
                             f"{top_item['ticker']} · {top_item['name'][:18]}",
                             f"{top_item['stat_prob']:.1f}%",
                             f"Bayes {top_h.bayesian_prob_pct:.0f}% · Z {top_sb.z_score_reversion_prob_pct:.0f}% · {top_sb.confidence_label}",
+                        )
+
+            elif strategy_mode == "MACD_PROBABILITY" and filtered_rows:
+                avg_m_prob = sum(x["macd_prob_val"] for x in filtered_rows) / len(filtered_rows)
+                high_m_n = sum(1 for x in filtered_rows if x["macd_prob_val"] >= 65.0)
+                active_cond_n = sum(
+                    1
+                    for x in filtered_rows
+                    if (x.get("macd_prob") or empty_macd_probability()).is_cross_below_zero_now
+                    or (x.get("macd_prob") or empty_macd_probability()).recent_cross_below_zero_bars is not None
+                    or (x.get("macd_prob") or empty_macd_probability()).has_bullish_divergence_now
+                )
+                joint_rets = [
+                    x["macd_h_obj"].joint_dist.mean_return_pct
+                    for x in filtered_rows
+                    if x["macd_h_obj"].joint_dist.mean_return_pct is not None
+                ]
+                avg_joint_ret = (sum(joint_rets) / len(joint_rets)) if joint_rets else None
+
+                mk1, mk2, mk3, mk4 = st.columns(4)
+                mk1.metric(
+                    f"Prob. Empírica Media (+{macd_horizon}v)",
+                    f"{avg_m_prob:.1f}%",
+                    MACD_PROB_METRIC_OPTIONS[macd_metric]["label"],
+                )
+                mk2.metric("Con Prob. MACD ≥ 65%", str(high_m_n))
+                mk3.metric("Cruce < 0 / Divergencia activas", str(active_cond_n))
+                mk4.metric(
+                    f"Retorno Medio Punto 1+2 (+{macd_horizon}v)",
+                    f"{avg_joint_ret:+.2f}%" if avg_joint_ret is not None else "—",
+                )
+
+                top5_m = filtered_rows[:5]
+                st.markdown(f"**Top {len(top5_m)} Oportunidades por Probabilidad Empírica MACD (%)**")
+                top_m_cols = st.columns(len(top5_m))
+                for idx_m, top_m in enumerate(top5_m):
+                    mp_top = top_m.get("macd_prob") or empty_macd_probability()
+                    mh_top = top_m["macd_h_obj"]
+                    dist_top = (
+                        mh_top.joint_dist
+                        if mh_top.joint_dist.sample_size > 0
+                        else mh_top.all_cross_dist
+                    )
+                    ret_txt = (
+                        f"{dist_top.mean_return_pct:+.2f}%"
+                        if dist_top.mean_return_pct is not None
+                        else "—"
+                    )
+                    with top_m_cols[idx_m]:
+                        st.metric(
+                            f"{top_m['ticker']} · {top_m['name'][:18]}",
+                            f"{top_m['macd_prob_val']:.1f}%",
+                            f"{mp_top.active_regime_label} · Ret {ret_txt} (n={dist_top.sample_size})",
                         )
 
             st.caption(
@@ -1560,9 +1828,19 @@ def main() -> None:
                                 f"{r['display_atr_dist']:+.2f}" if r["display_atr_dist"] is not None else "—"
                             ),
                             "Prob. Rebote (%)": r["stat_prob"],
-                            "Bayes Emp. (%)": r["stat_h_stats"].bayesian_prob_pct,
-                            "Wilson 95% (%)": r["stat_h_stats"].wilson_lower_95_pct,
-                            "Retorno Esp. (%)": r["stat_h_stats"].avg_return_pct,
+                            "Prob. MACD (%)": r["macd_prob_val"],
+                            "Emp. Pura (%)": (
+                                r["macd_h_obj"].raw_empirical_up_pct
+                                if r["macd_h_obj"].raw_empirical_up_pct is not None
+                                else r["macd_h_obj"].empirical_up_prob_pct
+                            ),
+                            "Cruce < 0 (%)": r["macd_h_obj"].below_zero_cross_dist.bayesian_prob_pct,
+                            "Divergencia (%)": r["macd_h_obj"].divergence_dist.bayesian_prob_pct,
+                            "Retorno MACD (%)": (
+                                r["macd_h_obj"].joint_dist.mean_return_pct
+                                if r["macd_h_obj"].joint_dist.sample_size > 0
+                                else r["macd_h_obj"].all_cross_dist.mean_return_pct
+                            ),
                             "Media Objetivo": r["media_badge"],
                             "Vol. Rel.": r["volume_ratio"],
                         }
@@ -1598,6 +1876,8 @@ def main() -> None:
                     return "color: #64748B;"
 
                 def _color_media(val: Any) -> str:
+                    if isinstance(val, str) and val.startswith("MACD "):
+                        return "background-color: #F0FDFA; color: #0F766E; font-weight: 600;"
                     if isinstance(val, str) and val.startswith("Prob."):
                         return "background-color: #EEF2FF; color: #3730A3; font-weight: 600;"
                     if isinstance(val, str) and val.startswith("Confluencia"):
@@ -1618,15 +1898,17 @@ def main() -> None:
                             "RSI 14": lambda x: f"{x:.1f}" if pd.notna(x) else "—",
                             "MACD": lambda x: f"{x:+.2f}" if pd.notna(x) else "—",
                             "Prob. Rebote (%)": "{:.1f}%",
-                            "Bayes Emp. (%)": "{:.1f}%",
-                            "Wilson 95% (%)": "{:.1f}%",
-                            "Retorno Esp. (%)": lambda x: f"{x:+.2f}%" if pd.notna(x) else "—",
+                            "Prob. MACD (%)": "{:.1f}%",
+                            "Emp. Pura (%)": "{:.1f}%",
+                            "Cruce < 0 (%)": "{:.1f}%",
+                            "Divergencia (%)": "{:.1f}%",
+                            "Retorno MACD (%)": lambda x: f"{x:+.2f}%" if pd.notna(x) else "—",
                             "Vol. Rel.": "{:.2f}x",
                         }
                     )
                     .map(_color_dist, subset=["Dist. SMA 50", "Dist. SMA 200"])
                     .map(_color_macd_cross, subset=["Cruce MACD"])
-                    .map(_color_prob, subset=["Prob. Rebote (%)"])
+                    .map(_color_prob, subset=["Prob. Rebote (%)", "Prob. MACD (%)"])
                     .map(_color_media, subset=["Media Objetivo"])
                 )
 
@@ -1652,6 +1934,8 @@ def main() -> None:
                         timeframe,
                         stat_model=stat_model,
                         stat_horizon=stat_horizon,
+                        macd_metric=macd_metric,
+                        macd_horizon=macd_horizon,
                     )
                     st.download_button(
                         label="Exportar CSV (Excel en español)",
@@ -1751,6 +2035,62 @@ def main() -> None:
                                 f"Wilson 95%: `{h_obj.wilson_lower_95_pct:.1f}%` · Retorno: `{ret_s}` (n={h_obj.sample_size})"
                             )
 
+                    # Modo E: Enfoque Probabilístico MACD (Punto 1 + Punto 2)
+                    tmp = target.get("macd_prob") or empty_macd_probability()
+                    mh5 = tmp.horizon_5
+                    st.markdown(
+                        f"**Modo E · Probabilidad MACD (Punto 1 + Punto 2 · +5 velas)** · "
+                        f"Régimen: `{tmp.active_regime_label}` · Confianza: `{tmp.confidence_label}`"
+                    )
+                    mp_c1, mp_c2, mp_c3, mp_c4 = st.columns(4)
+                    mp_c1.metric(
+                        "Punto 1 · Cruce MACD",
+                        f"{mh5.all_cross_dist.bayesian_prob_pct:.1f}%",
+                        f"n={mh5.all_cross_dist.sample_size} · Med {mh5.all_cross_dist.mean_return_pct:+.2f}%"
+                        if mh5.all_cross_dist.mean_return_pct is not None
+                        else f"n={mh5.all_cross_dist.sample_size}",
+                    )
+                    mp_c2.metric(
+                        "Punto 2A · Cruce < 0",
+                        f"{mh5.below_zero_cross_dist.bayesian_prob_pct:.1f}%",
+                        f"n={mh5.below_zero_cross_dist.sample_size} · Med {mh5.below_zero_cross_dist.mean_return_pct:+.2f}%"
+                        if mh5.below_zero_cross_dist.mean_return_pct is not None
+                        else f"n={mh5.below_zero_cross_dist.sample_size}",
+                    )
+                    mp_c3.metric(
+                        "Punto 2B · Divergencia",
+                        f"{mh5.divergence_dist.bayesian_prob_pct:.1f}%",
+                        f"n={mh5.divergence_dist.sample_size} · Med {mh5.divergence_dist.mean_return_pct:+.2f}%"
+                        if mh5.divergence_dist.mean_return_pct is not None
+                        else f"n={mh5.divergence_dist.sample_size}",
+                    )
+                    mp_c4.metric(
+                        "Punto 1+2 · Prob. Empírica",
+                        f"{mh5.empirical_up_prob_pct:.1f}%",
+                        f"n={mh5.joint_dist.sample_size} · PF {mh5.joint_dist.profit_factor:.2f}"
+                        if mh5.joint_dist.profit_factor is not None
+                        else f"n={mh5.joint_dist.sample_size}",
+                    )
+                    mh_cols = st.columns(3)
+                    for idx_mh, (mh_bars, mh_obj) in enumerate(
+                        [(3, tmp.horizon_3), (5, tmp.horizon_5), (10, tmp.horizon_10)]
+                    ):
+                        with mh_cols[idx_mh]:
+                            m_raw = (
+                                f"{mh_obj.raw_empirical_up_pct:.1f}%"
+                                if mh_obj.raw_empirical_up_pct is not None
+                                else "—"
+                            )
+                            m_med = (
+                                f"{mh_obj.joint_dist.median_return_pct:+.2f}%"
+                                if mh_obj.joint_dist.median_return_pct is not None
+                                else "—"
+                            )
+                            st.caption(
+                                f"**+{mh_bars} velas** · Síntesis P1+2: `{mh_obj.empirical_up_prob_pct:.1f}%` · "
+                                f"Emp. Pura: `{m_raw}` · Mediana P1+2: `{m_med}` (n={mh_obj.joint_dist.sample_size})"
+                            )
+
                     d50, d200 = target["diag_50"], target["diag_200"]
                     bt = target["backtest"]
                     col_d1, col_d2 = st.columns(2)
@@ -1838,6 +2178,9 @@ def main() -> None:
               de toda la plataforma y calcula mediante **Bayes Empírico Beta(2,2)**, **Reversión Normal Z-Score `Φ(-Z)`**,
               **Confirmación Logística de Soporte** y **Cota Conservadora Wilson 95%** la probabilidad de rebote alcista expresada en **%**
               para horizontes de `+3`, `+5` y `+10` velas.
+            - **Modo E — Probabilidad MACD (%) (Punto 1 + Punto 2)**: Construye la distribución condicional de retornos de cruces
+              **MACD (12, 26, 9)** por debajo de cero y divergencias alcistas (media, mediana, cuantiles Q25/Q75 y Profit Factor) y
+              calcula la probabilidad empírica (%) de que el precio suba a `+3`, `+5` y `+10` velas sobre las 580 acciones.
             - **Visor Interactivo Watchlist**: Permite seleccionar cualquier acción de tu lista de seguimiento para visualizar
               su gráfico OHLC en tiempo real con SMA 50/200, MACD (12, 26, 9), RSI (14) y ATR (14).
             - **Filtros Técnicos Avanzados**: Golden Cross (`SMA 50 > SMA 200`), Cruce MACD al alza, RSI(14) de Wilder,

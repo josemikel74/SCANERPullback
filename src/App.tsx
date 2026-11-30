@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MacdProbabilityPanel } from './components/MacdProbabilityPanel';
 import { MethodologyView } from './components/MethodologyView';
 import { OmittedTickersPanel } from './components/OmittedTickersPanel';
 import { ResultsTable } from './components/ResultsTable';
@@ -37,6 +38,8 @@ import {
 import { fetchMarketBatch, fetchYahooCandles } from './services/yahooService';
 import type {
   ActiveViewTab,
+  MacdConditionFilter,
+  MacdProbMetricOption,
   MarketId,
   MaxAtrDistanceFilter,
   MinVolumeFilter,
@@ -60,8 +63,10 @@ import {
   SMA_LONG_PERIOD,
   SMA_SHORT_PERIOD,
   evaluatePullbackSignals,
+  getMacdProbabilityPct,
   getStatisticalHorizonStats,
   getStatisticalProbabilityPct,
+  matchesMacdConditionFilter,
   sanitizeCandles,
 } from './utils/indicators';
 
@@ -173,7 +178,7 @@ function mapYahooResponseToStockResult(
       ? evalOutput.bounceMatch50
       : strategy === 'PULLBACK_MACD'
         ? evalOutput.macdPullbackMatch50
-        : strategy === 'STATISTICAL_AGENT'
+        : strategy === 'STATISTICAL_AGENT' || strategy === 'MACD_PROBABILITY'
           ? evalOutput.proximityMatch50 || evalOutput.bounceMatch50
           : evalOutput.proximityMatch50;
   const active200 =
@@ -181,7 +186,7 @@ function mapYahooResponseToStockResult(
       ? evalOutput.bounceMatch200
       : strategy === 'PULLBACK_MACD'
         ? evalOutput.macdPullbackMatch200
-        : strategy === 'STATISTICAL_AGENT'
+        : strategy === 'STATISTICAL_AGENT' || strategy === 'MACD_PROBABILITY'
           ? evalOutput.proximityMatch200 || evalOutput.bounceMatch200
           : evalOutput.proximityMatch200;
 
@@ -198,6 +203,9 @@ function mapYahooResponseToStockResult(
   if (strategy === 'STATISTICAL_AGENT') {
     const sb = evalOutput.statisticalBounce;
     signalSummary = `Modo D · Prob. Compuesta +5v: ${sb.compositeProb5Pct.toFixed(1)}% (Bayes ${sb.horizon5.bayesianProbPct.toFixed(1)}% · Z-Rev ${sb.zScoreReversionProbPct.toFixed(1)}%)`;
+  } else if (strategy === 'MACD_PROBABILITY') {
+    const mp = evalOutput.macdProbability;
+    signalSummary = `Modo E · ${mp.activeRegimeLabel} · Prob. Empírica +5v: ${mp.horizon5.empiricalUpProbPct.toFixed(1)}%`;
   } else if (strategy === 'PULLBACK_MACD') {
     if (evalOutput.macdPullbackMatch50 && evalOutput.macdPullbackMatch200) {
       signalSummary = 'Modo C · Pullback en confluencia SMA 50/200 + Cruce al alza MACD';
@@ -266,6 +274,7 @@ function mapYahooResponseToStockResult(
     isGoldenCross: evalOutput.isGoldenCross,
     backtest: evalOutput.backtest,
     statisticalBounce: evalOutput.statisticalBounce,
+    macdProbability: evalOutput.macdProbability,
     candles: validCandles,
     trend,
     volumeRatio,
@@ -322,7 +331,7 @@ export default function App() {
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  // Opciones exclusivas de Modo D (Agente Estadístico)
+  // Opciones exclusivas de Modo D (Agente Estadístico) y alcance global compartido (Modo D + Modo E)
   const [statModel, setStatModel] = useState<StatModelOption>('COMPOSITE');
   const [statHorizon, setStatHorizon] = useState<StatHorizon>(5);
   const [statMinProb, setStatMinProb] = useState<number>(60);
@@ -330,6 +339,14 @@ export default function App() {
   const [isGlobalScanning, setIsGlobalScanning] = useState<boolean>(false);
   const [globalRawResponses, setGlobalRawResponses] = useState<YahooChartResponse[]>([]);
   const [globalProcessedCount, setGlobalProcessedCount] = useState<number>(0);
+
+  // Opciones exclusivas de Modo E (Probabilidad MACD)
+  const [macdMetric, setMacdMetric] =
+    useState<MacdProbMetricOption>('EMPIRICAL_JOINT');
+  const [macdHorizon, setMacdHorizon] = useState<StatHorizon>(5);
+  const [macdCondition, setMacdCondition] =
+    useState<MacdConditionFilter>('ALL');
+  const [macdMinProb, setMacdMinProb] = useState<number>(55);
 
   // Estado de ejecución en tiempo real y caché en memoria
   const [scanStatus, setScanStatus] = useState<ScanStatus>('IDLE');
@@ -416,9 +433,13 @@ export default function App() {
     return { evaluatedData: results, recalcMs: elapsed };
   }, [rawResponses, tickerInfoMap, market, proximityThresholdPct, strategy]);
 
-  // Monitorización estadística global en tiempo real de todas las acciones en la plataforma (Modo D)
+  const isGlobalPlatformMode =
+    (strategy === 'STATISTICAL_AGENT' || strategy === 'MACD_PROBABILITY') &&
+    statGlobalScope;
+
+  // Monitorización estadística/cuantitativa global en tiempo real de todas las acciones en la plataforma (Modo D + Modo E)
   const statisticalPlatformData = useMemo(() => {
-    if (strategy !== 'STATISTICAL_AGENT' || !statGlobalScope) {
+    if (!isGlobalPlatformMode) {
       return evaluatedData;
     }
 
@@ -475,8 +496,8 @@ export default function App() {
     }
     return results;
   }, [
+    isGlobalPlatformMode,
     strategy,
-    statGlobalScope,
     evaluatedData,
     timeframe,
     rawResponses,
@@ -486,10 +507,9 @@ export default function App() {
     proximityThresholdPct,
   ]);
 
-  const activeDataset =
-    strategy === 'STATISTICAL_AGENT' && statGlobalScope
-      ? statisticalPlatformData
-      : evaluatedData;
+  const activeDataset = isGlobalPlatformMode
+    ? statisticalPlatformData
+    : evaluatedData;
 
   const watchlistDisplayItems = useMemo<WatchlistDisplayItem[]>(() => {
     const currentMap = new Map<string, StockAnalysisResult>(
@@ -626,6 +646,23 @@ export default function App() {
         continue;
       }
 
+      if (strategy === 'MACD_PROBABILITY') {
+        const prob = getMacdProbabilityPct(
+          row.macdProbability,
+          macdMetric,
+          macdHorizon
+        );
+        if (row.isProximityMatch50 || row.isBounceMatch50) sma50Signals += 1;
+        if (row.isProximityMatch200 || row.isBounceMatch200) sma200Signals += 1;
+        if (
+          matchesMacdConditionFilter(row.macdProbability, macdCondition) &&
+          prob >= macdMinProb
+        ) {
+          totalSignals += 1;
+        }
+        continue;
+      }
+
       const match50 =
         strategy === 'PROXIMITY'
           ? row.isProximityMatch50
@@ -656,7 +693,18 @@ export default function App() {
       sma50Signals,
       sma200Signals,
     };
-  }, [activeDataset, strategy, smaFilter, statModel, statHorizon, statMinProb]);
+  }, [
+    activeDataset,
+    strategy,
+    smaFilter,
+    statModel,
+    statHorizon,
+    statMinProb,
+    macdMetric,
+    macdHorizon,
+    macdCondition,
+    macdMinProb,
+  ]);
 
   // Filtrado y ordenación de la tabla
   const filteredAndSortedRows = useMemo(() => {
@@ -705,6 +753,21 @@ export default function App() {
         return prob >= statMinProb;
       }
 
+      if (strategy === 'MACD_PROBABILITY') {
+        if (smaFilter === 'SMA50' && row.sma50 === null) return false;
+        if (smaFilter === 'SMA200' && row.sma200 === null) return false;
+        if (!matchesMacdConditionFilter(row.macdProbability, macdCondition)) {
+          return false;
+        }
+        if (showAllTickers) return true;
+        const prob = getMacdProbabilityPct(
+          row.macdProbability,
+          macdMetric,
+          macdHorizon
+        );
+        return prob >= macdMinProb;
+      }
+
       if (showAllTickers) {
         return true;
       }
@@ -740,6 +803,20 @@ export default function App() {
             b.statisticalBounce,
             statModel,
             statHorizon
+          );
+          comparison = pA - pB;
+          break;
+        }
+        case 'macdEmpiricalProb': {
+          const pA = getMacdProbabilityPct(
+            a.macdProbability,
+            macdMetric,
+            macdHorizon
+          );
+          const pB = getMacdProbabilityPct(
+            b.macdProbability,
+            macdMetric,
+            macdHorizon
           );
           comparison = pA - pB;
           break;
@@ -827,6 +904,10 @@ export default function App() {
     statModel,
     statHorizon,
     statMinProb,
+    macdMetric,
+    macdHorizon,
+    macdCondition,
+    macdMinProb,
   ]);
 
   const hydrateFromCacheOrReset = useCallback(
@@ -1139,8 +1220,19 @@ export default function App() {
     setRsiFilter('ALL');
     setMaxAtrFilter(0);
     setShowAllTickers(false);
-    setSortColumn('minSmaDistance');
-    setSortDirection('asc');
+    setMacdCondition('ALL');
+    setMacdMinProb(55);
+    setStatMinProb(60);
+    if (strategy === 'STATISTICAL_AGENT') {
+      setSortColumn('bounceProbability');
+      setSortDirection('desc');
+    } else if (strategy === 'MACD_PROBABILITY') {
+      setSortColumn('macdEmpiricalProb');
+      setSortDirection('desc');
+    } else {
+      setSortColumn('minSmaDistance');
+      setSortDirection('asc');
+    }
     setCurrentPage(1);
   };
 
@@ -1182,6 +1274,9 @@ export default function App() {
       'Prob. Z-Score (%)',
       'Z-Score 20',
       'Retorno Esperado (%)',
+      'Prob. MACD (%)',
+      'Emp. Pura MACD (%)',
+      'Regimen MACD',
       'Resumen Senal',
     ];
 
@@ -1195,6 +1290,17 @@ export default function App() {
         r.statisticalBounce,
         statHorizon
       );
+      const macdProbPct = getMacdProbabilityPct(
+        r.macdProbability,
+        macdMetric,
+        macdHorizon
+      );
+      const macdRawPct =
+        macdHorizon === 3
+          ? r.macdProbability.horizon3.rawEmpiricalUpPct
+          : macdHorizon === 10
+            ? r.macdProbability.horizon10.rawEmpiricalUpPct
+            : r.macdProbability.horizon5.rawEmpiricalUpPct;
       return [
         r.ticker,
         `"${r.name.replace(/"/g, '""')}"`,
@@ -1224,6 +1330,9 @@ export default function App() {
         fmtEs(r.statisticalBounce.zScoreReversionProbPct),
         fmtEs(r.statisticalBounce.zScore20),
         fmtEs(hStats.avgReturnPct),
+        fmtEs(macdProbPct),
+        fmtEs(macdRawPct),
+        `"${r.macdProbability.activeRegimeLabel}"`,
         `"${r.signalSummary}"`,
       ];
     });
@@ -1338,7 +1447,13 @@ export default function App() {
                 if (s === 'STATISTICAL_AGENT') {
                   setSortColumn('bounceProbability');
                   setSortDirection('desc');
-                } else if (sortColumn === 'bounceProbability') {
+                } else if (s === 'MACD_PROBABILITY') {
+                  setSortColumn('macdEmpiricalProb');
+                  setSortDirection('desc');
+                } else if (
+                  sortColumn === 'bounceProbability' ||
+                  sortColumn === 'macdEmpiricalProb'
+                ) {
                   setSortColumn('minSmaDistance');
                   setSortDirection('asc');
                 }
@@ -1441,6 +1556,51 @@ export default function App() {
               />
             )}
 
+            {/* Panel exclusivo Modo E: Probabilidad MACD (Punto 1 + Punto 2) */}
+            {strategy === 'MACD_PROBABILITY' && (
+              <MacdProbabilityPanel
+                rows={filteredAndSortedRows}
+                allMonitoredCount={activeDataset.length}
+                totalPlatformCount={ALL_MASTER_TICKERS.length}
+                timeframe={timeframe}
+                scanStatus={scanStatus}
+                isGlobalScanning={isGlobalScanning}
+                globalProcessedCount={globalProcessedCount}
+                macdMetric={macdMetric}
+                onMacdMetricChange={(m) => {
+                  setMacdMetric(m);
+                  setCurrentPage(1);
+                }}
+                macdHorizon={macdHorizon}
+                onMacdHorizonChange={(h) => {
+                  setMacdHorizon(h);
+                  setCurrentPage(1);
+                }}
+                macdCondition={macdCondition}
+                onMacdConditionChange={(c) => {
+                  setMacdCondition(c);
+                  setCurrentPage(1);
+                }}
+                macdMinProb={macdMinProb}
+                onMacdMinProbChange={(p) => {
+                  setMacdMinProb(p);
+                  setCurrentPage(1);
+                }}
+                statGlobalScope={statGlobalScope}
+                onToggleStatGlobalScope={(val) => {
+                  setStatGlobalScope(val);
+                  setCurrentPage(1);
+                }}
+                onScanAllPlatform={() => void handleScanAllPlatform()}
+                onStopScan={handleStopScan}
+                onSelectStock={(stock) =>
+                  setSelectedTicker((prev) =>
+                    prev === stock.ticker ? null : stock.ticker
+                  )
+                }
+              />
+            )}
+
             {/* Tira de KPIs */}
             <section
               aria-label="Resumen cuantitativo del escaneo"
@@ -1448,13 +1608,13 @@ export default function App() {
             >
               <div className="p-4 space-y-1">
                 <span className="block text-xs font-medium text-[#64748B]">
-                  {strategy === 'STATISTICAL_AGENT' && statGlobalScope
+                  {isGlobalPlatformMode
                     ? 'Monitorizadas (Plataforma)'
                     : 'Total Analizados'}
                 </span>
                 <span className="block text-xl font-bold font-mono tabular-nums text-[#0F172A]">
                   {activeDataset.length} /{' '}
-                  {strategy === 'STATISTICAL_AGENT' && statGlobalScope
+                  {isGlobalPlatformMode
                     ? ALL_MASTER_TICKERS.length
                     : totalMarketTickers}
                 </span>
@@ -1464,7 +1624,9 @@ export default function App() {
                 <span className="block text-xs font-medium text-[#64748B]">
                   {strategy === 'STATISTICAL_AGENT'
                     ? `Prob. Rebote ≥ ${statMinProb}%`
-                    : 'Pullbacks Detectados'}
+                    : strategy === 'MACD_PROBABILITY'
+                      ? `Prob. MACD ≥ ${macdMinProb}%`
+                      : 'Pullbacks Detectados'}
                 </span>
                 <span className="block text-xl font-bold font-mono tabular-nums text-[#1D4ED8]">
                   {metrics.totalSignals}
@@ -1530,12 +1692,12 @@ export default function App() {
               market={market}
               timeframe={timeframe}
               totalMarketTickers={
-                strategy === 'STATISTICAL_AGENT' && statGlobalScope
+                isGlobalPlatformMode
                   ? ALL_MASTER_TICKERS.length
                   : totalMarketTickers
               }
               scannedCount={
-                strategy === 'STATISTICAL_AGENT' && statGlobalScope
+                isGlobalPlatformMode
                   ? isGlobalScanning
                     ? globalProcessedCount
                     : activeDataset.length
@@ -1561,7 +1723,7 @@ export default function App() {
               onToggleWatchlist={handleToggleWatchlist}
               onResetFilters={handleResetFilters}
               onStartScan={() =>
-                void (strategy === 'STATISTICAL_AGENT' && statGlobalScope
+                void (isGlobalPlatformMode
                   ? handleScanAllPlatform()
                   : handleStartScan())
               }
@@ -1574,6 +1736,9 @@ export default function App() {
               statModel={statModel}
               statHorizon={statHorizon}
               statMinProb={statMinProb}
+              macdMetric={macdMetric}
+              macdHorizon={macdHorizon}
+              macdMinProb={macdMinProb}
             />
 
             {/* Panel desplegable discreto de control anti-errores */}

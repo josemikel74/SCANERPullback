@@ -11,11 +11,24 @@ export type StrategyMode =
   | 'PROXIMITY'
   | 'BOUNCE'
   | 'PULLBACK_MACD'
-  | 'STATISTICAL_AGENT';
+  | 'STATISTICAL_AGENT'
+  | 'MACD_PROBABILITY';
 
 export type StatModelOption = 'COMPOSITE' | 'EMPIRICAL' | 'ZSCORE' | 'WILSON_95';
 
 export type StatHorizon = 3 | 5 | 10;
+
+export type MacdProbMetricOption =
+  | 'EMPIRICAL_JOINT'
+  | 'RAW_EMPIRICAL'
+  | 'BELOW_ZERO_CROSS'
+  | 'DIVERGENCE';
+
+export type MacdConditionFilter =
+  | 'ALL'
+  | 'JOINT_SIGNALS'
+  | 'BELOW_ZERO_CROSS'
+  | 'DIVERGENCE';
 
 export type SmaFilter = 'ALL' | 'SMA50' | 'SMA200';
 
@@ -36,6 +49,7 @@ export type MaxAtrDistanceFilter = 0 | 0.5 | 1.0 | 1.5;
 export type SortColumn =
   | 'minSmaDistance'
   | 'bounceProbability'
+  | 'macdEmpiricalProb'
   | 'ticker'
   | 'price'
   | 'changePct'
@@ -132,6 +146,44 @@ export interface StatisticalBounceAnalysis {
   confidenceLabel: 'ALTA' | 'MEDIA' | 'MODERADA' | 'BAJA';
 }
 
+export interface MacdConditionalDistribution {
+  sampleSize: number;
+  winsCount: number;
+  empiricalWinRatePct: number | null;
+  bayesianProbPct: number;
+  wilsonLower95Pct: number;
+  meanReturnPct: number | null;
+  medianReturnPct: number | null;
+  p25ReturnPct: number | null;
+  p75ReturnPct: number | null;
+  profitFactor: number | null;
+}
+
+export interface MacdHorizonProbability {
+  horizonBars: StatHorizon;
+  allCrossDist: MacdConditionalDistribution;
+  belowZeroCrossDist: MacdConditionalDistribution;
+  divergenceDist: MacdConditionalDistribution;
+  jointDist: MacdConditionalDistribution;
+  empiricalUpProbPct: number;
+  rawEmpiricalUpPct: number | null;
+}
+
+export interface MacdProbabilityAnalysis {
+  isBelowZero: boolean;
+  isCrossBelowZeroNow: boolean;
+  recentCrossBelowZeroBars: number | null;
+  hasBullishDivergenceNow: boolean;
+  isPoint1Plus2Setup: boolean;
+  macdNormalizedAtr: number | null;
+  histogramAcceleration: boolean;
+  activeRegimeLabel: string;
+  horizon3: MacdHorizonProbability;
+  horizon5: MacdHorizonProbability;
+  horizon10: MacdHorizonProbability;
+  confidenceLabel: 'ALTA' | 'MEDIA' | 'MODERADA' | 'BAJA';
+}
+
 export interface StockAnalysisResult {
   ticker: string;
   name: string;
@@ -170,6 +222,7 @@ export interface StockAnalysisResult {
   isGoldenCross: boolean;
   backtest: PullbackBacktestStats;
   statisticalBounce: StatisticalBounceAnalysis;
+  macdProbability: MacdProbabilityAnalysis;
   candles: OHLCVCandle[];
   trend: TrendDirection;
   volumeRatio: number;
@@ -249,4 +302,5 @@ export interface SmaEvaluationOutput {
   isGoldenCross: boolean;
   backtest: PullbackBacktestStats;
   statisticalBounce: StatisticalBounceAnalysis;
+  macdProbability: MacdProbabilityAnalysis;
 }

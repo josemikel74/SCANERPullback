@@ -270,6 +270,26 @@ export function WatchlistPanel({
       );
     }
 
+    if (strategy === 'MACD_PROBABILITY') {
+      const mp = analysis.macdProbability;
+      const prob = mp.horizon5.empiricalUpProbPct;
+      return (
+        <span
+          className={`inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums ${
+            mp.isPoint1Plus2Setup || prob >= 65
+              ? 'text-[#0F766E]'
+              : prob >= 55
+                ? 'text-[#1D4ED8]'
+                : 'text-[#64748B]'
+          }`}
+        >
+          <span>
+            MACD {prob.toFixed(1)}% · {mp.activeRegimeLabel}
+          </span>
+        </span>
+      );
+    }
+
     const { m50, m200 } = doesItemMatchStrategy(analysis, strategy);
 
     if (!m50 && !m200) {

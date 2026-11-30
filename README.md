@@ -21,7 +21,7 @@ El repositorio es **100% dual-compatible**:
   - **ATR (14)** de Wilder y **Distancia Normalizada en ATR** `(Cierre - SMA) / ATR(14)`.
   - **Volumen Relativo mínimo** sobre media de 20 velas (`≥ 1,2x`, `≥ 1,5x`, `≥ 2,0x`).
 - **Backtest Histórico Rápido**: Evalúa sobre la serie histórica descargada (`2y` diaria o `5y` semanal) los rebotes previos en SMA 50 y SMA 200, calculando tasa de acierto y retorno medio a `+5` y `+10` velas.
-- **Cuádruple Estrategia en Tiempo Real (<10 ms)**:
+- **Quíntuple Estrategia en Tiempo Real (<10 ms)**:
   - **Modo A — Zona de Proximidad (`±%`)**: Tendencia alcista/neutra en SMA, precio previo por encima hace 5–15 velas y distancia porcentual dentro de `[-umbral%, +umbral%]`.
   - **Modo B — Toque y Rebote Estricto**: Mínimo de la vela actual o anterior `≤ SMA × 1.002` con cierre actual estrictamente superior a la media (`Close > SMA`).
   - **Modo C — Pullback + Cruce MACD (al alza)**: Combina señal de pullback en SMA 50/200 (Modo A o Modo B) con cruce alcista confirmado del MACD `(12, 26, 9)` en la vela actual.
@@ -30,6 +30,10 @@ El repositorio es **100% dual-compatible**:
     2. **Bayes Empírico Histórico (%)** (posterior `Beta(2,2)` sobre rebotes históricos similares).
     3. **Reversión Z-Score `Φ(-Z)` (%)** (CDF normal acumulada de retorno a la media de 20 velas).
     4. **Cota Conservadora Wilson 95% (%)** (límite inferior del intervalo de confianza al 95%).
+  - **Modo E — Probabilidad MACD (%) (Punto 1 + Punto 2)**: Agente cuantitativo con acceso en tiempo real a las **580 acciones** de la plataforma:
+    1. **Punto 1**: Enfoque probabilístico sobre cruces históricos `MACD (12, 26, 9)`.
+    2. **Punto 2**: Distribución condicional de retornos tras **cruce alcista por debajo de cero (`MACD < 0`)** y **divergencia alcista** (media, mediana, cuantiles `Q25/Q75`, cota Wilson 95% y Profit Factor).
+    3. **Punto 1 + 2**: Síntesis y cálculo de la **probabilidad empírica (%) de que el precio suba** en horizontes `+3`, `+5` y `+10` velas.
 - **Control Anti-Errores, Caché TTL 5 min y Exportación**:
   - Cancelación instantánea con `AbortController`, descarga por lotes controlados (`6` tickers cada `300 ms` en navegador / `yf.download` vectorizado en Streamlit), micro-barras centradas en `0.00%`, enlaces directos a Yahoo Finance, **Exportar CSV** (Excel regional español UTF-8 BOM + `;`) y **Copiar Tickers** para TradingView.
 - **Pipeline GitHub Actions (`.github/workflows/ci.yml`)**: Valida `tsc --noEmit`, `npm run build`, `py_compile`, paridad matemática y conteo de `data/tickers.json` en cada *push* o *pull request*.
@@ -51,16 +55,17 @@ El repositorio es **100% dual-compatible**:
 │   ├── __init__.py
 │   ├── tickers_data.py         # Cargador SSOT desde data/tickers.json + Europa/Watchlist
 │   ├── yahoo_service.py        # yf.download vectorizado + fallback query1/query2 y velas 4h
-│   └── indicators.py           # SMA 50/200, MACD(12,26,9), RSI(14), ATR(14), Golden Cross, Backtest y Agente Estadístico
+│   └── indicators.py           # SMA 50/200, MACD(12,26,9), RSI(14), ATR(14), Modo D y Modo E
 ├── src/
 │   ├── components/
 │   │   ├── CandlestickChart.tsx    # Gráfico OHLC SVG interactivo + SMA 50/200 + panel MACD(12,26,9)
+│   │   ├── MacdProbabilityPanel.tsx # Panel ejecutivo Modo E: distribución condicional y prob. MACD (%)
 │   │   ├── MethodologyView.tsx
 │   │   ├── OmittedTickersPanel.tsx
-│   │   ├── ResultsTable.tsx        # Tabla ordenable, Watchlist, MACD, RSI, Prob. Rebote (%) y micro-barras
-│   │   ├── ScannerControls.tsx     # Selectores de mercado, filtros técnicos (Golden Cross, Cruce MACD) y Watchlist
+│   │   ├── ResultsTable.tsx        # Tabla ordenable, Watchlist, MACD, RSI, Prob. Rebote/MACD (%) y micro-barras
+│   │   ├── ScannerControls.tsx     # Selectores de mercado, filtros técnicos (Golden Cross, Cruce MACD) y modos A–E
 │   │   ├── StatisticalAgentPanel.tsx # Panel ejecutivo Modo D: monitorización global (580) y modelos en %
-│   │   ├── StockDetailDrawer.tsx   # Auditoría matemática, MACD, gráfico OHLC, Backtest y Modo D
+│   │   ├── StockDetailDrawer.tsx   # Auditoría matemática, MACD, gráfico OHLC, Backtest, Modo D y Modo E
 │   │   ├── TopBar.tsx
 │   │   ├── UniverseView.tsx
 │   │   └── WatchlistPanel.tsx      # Ventana WATCHLIST permanente en pantalla principal

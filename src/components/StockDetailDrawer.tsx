@@ -475,7 +475,7 @@ export function StockDetailDrawer({
                   Muestra: n={item.h.sampleSize}
                 </span>
               </div>
-              <div className="text-[10px] font-mono tabular-nums text-[#64748B]">
+                <div className="text-[10px] font-mono tabular-nums text-[#64748B]">
                 Retorno medio esperado:{' '}
                 <span
                   className={
@@ -489,6 +489,143 @@ export function StockDetailDrawer({
                     : '—'}
                 </span>
               </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Diagnóstico cuantitativo MACD condicional (Modo E: Punto 1 + Punto 2) */}
+      <div className="space-y-2.5 border-t border-[#E2E8F0] pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-bold text-[#0F172A]">
+            Modo E · Enfoque Probabilístico MACD (Punto 1 + Punto 2 · +5 velas)
+          </h4>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-[#475569]">
+            <span>
+              Régimen:{' '}
+              <strong className="text-[#0F766E]">
+                {stock.macdProbability.activeRegimeLabel}
+              </strong>
+            </span>
+            <span>
+              MACD &lt; 0:{' '}
+              <strong className="text-[#0F172A]">
+                {stock.macdProbability.isBelowZero ? 'Sí' : 'No'}
+              </strong>
+            </span>
+            <span>
+              Cruce &lt; 0:{' '}
+              <strong className="text-[#0F172A]">
+                {stock.macdProbability.isCrossBelowZeroNow
+                  ? 'Hoy'
+                  : stock.macdProbability.recentCrossBelowZeroBars !== null
+                    ? `Hace ${stock.macdProbability.recentCrossBelowZeroBars}v`
+                    : 'No'}
+              </strong>
+            </span>
+            <span>
+              Divergencia:{' '}
+              <strong className="text-[#0F172A]">
+                {stock.macdProbability.hasBullishDivergenceNow ? 'Activa' : 'No'}
+              </strong>
+            </span>
+            <span>
+              MACD/ATR:{' '}
+              <strong className="text-[#0F172A]">
+                {stock.macdProbability.macdNormalizedAtr !== null
+                  ? stock.macdProbability.macdNormalizedAtr.toFixed(2)
+                  : '—'}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+          {[
+            {
+              title: 'Punto 1 · Cruce MACD General',
+              dist: stock.macdProbability.horizon5.allCrossDist,
+              highlightPct: stock.macdProbability.horizon5.allCrossDist.bayesianProbPct,
+            },
+            {
+              title: 'Punto 2A · Cruce Alcista < 0',
+              dist: stock.macdProbability.horizon5.belowZeroCrossDist,
+              highlightPct: stock.macdProbability.horizon5.belowZeroCrossDist.bayesianProbPct,
+            },
+            {
+              title: 'Punto 2B · Divergencia Alcista',
+              dist: stock.macdProbability.horizon5.divergenceDist,
+              highlightPct: stock.macdProbability.horizon5.divergenceDist.bayesianProbPct,
+            },
+            {
+              title: 'Punto 1 + 2 · Síntesis Empírica',
+              dist: stock.macdProbability.horizon5.jointDist,
+              highlightPct: stock.macdProbability.horizon5.empiricalUpProbPct,
+            },
+          ].map((card) => (
+            <div
+              key={card.title}
+              className="border border-[#E2E8F0] bg-[#F8FAFC] rounded-lg p-3 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#0F172A]">{card.title}</span>
+                <span className="font-mono font-bold text-[#0F766E] tabular-nums shrink-0">
+                  {card.highlightPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1 font-mono tabular-nums text-[#475569]">
+                <span>
+                  Empírico:{' '}
+                  {card.dist.empiricalWinRatePct !== null
+                    ? `${card.dist.empiricalWinRatePct.toFixed(1)}%`
+                    : '—'}
+                </span>
+                <span className="text-right">
+                  Bayes: {card.dist.bayesianProbPct.toFixed(1)}%
+                </span>
+                <span>
+                  Media:{' '}
+                  {card.dist.meanReturnPct !== null
+                    ? `${card.dist.meanReturnPct >= 0 ? '+' : ''}${card.dist.meanReturnPct.toFixed(2)}%`
+                    : '—'}
+                </span>
+                <span className="text-right">
+                  Mediana:{' '}
+                  {card.dist.medianReturnPct !== null
+                    ? `${card.dist.medianReturnPct >= 0 ? '+' : ''}${card.dist.medianReturnPct.toFixed(2)}%`
+                    : '—'}
+                </span>
+                <span>
+                  Q25/Q75:{' '}
+                  {card.dist.p25ReturnPct !== null && card.dist.p75ReturnPct !== null
+                    ? `${card.dist.p25ReturnPct.toFixed(1)}/${card.dist.p75ReturnPct.toFixed(1)}%`
+                    : '—'}
+                </span>
+                <span className="text-right">
+                  n={card.dist.sampleSize} · PF{' '}
+                  {card.dist.profitFactor !== null
+                    ? card.dist.profitFactor.toFixed(2)
+                    : '—'}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 text-[11px] font-mono tabular-nums">
+          {[
+            { label: '+3 velas', h: stock.macdProbability.horizon3 },
+            { label: '+5 velas', h: stock.macdProbability.horizon5 },
+            { label: '+10 velas', h: stock.macdProbability.horizon10 },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="border border-[#E2E8F0] bg-white rounded-lg px-3 py-2 flex items-center justify-between"
+            >
+              <span className="text-[#475569]">Horizonte {item.label}</span>
+              <span className="font-bold text-[#0F766E]">
+                {item.h.empiricalUpProbPct.toFixed(1)}% (n={item.h.jointDist.sampleSize})
+              </span>
             </div>
           ))}
         </div>
