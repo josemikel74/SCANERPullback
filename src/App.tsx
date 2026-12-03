@@ -49,6 +49,7 @@ import type {
   NetworkIncident,
   OmittedTickerItem,
   OptionsChainDataset,
+  OptionsChartDesign,
   OptionsExpiryFilter,
   OptionsUnderlying,
   RsiFilterMode,
@@ -359,6 +360,8 @@ export default function App() {
     useState<OptionsUnderlying>('SPX');
   const [optionsExpiryFilter, setOptionsExpiryFilter] =
     useState<OptionsExpiryFilter>('ALL');
+  const [optionsChartDesign, setOptionsChartDesign] =
+    useState<OptionsChartDesign>('VERTICAL_BARS');
   const [optionsConvention, setOptionsConvention] = useState<DealerConvention>(
     'STANDARD_LONG_CALL_SHORT_PUT'
   );
@@ -1715,6 +1718,8 @@ export default function App() {
                 }}
                 expiryFilter={optionsExpiryFilter}
                 onExpiryFilterChange={setOptionsExpiryFilter}
+                chartDesign={optionsChartDesign}
+                onChartDesignChange={setOptionsChartDesign}
                 convention={optionsConvention}
                 onConventionChange={setOptionsConvention}
                 strikeWindowPct={optionsStrikeWindowPct}

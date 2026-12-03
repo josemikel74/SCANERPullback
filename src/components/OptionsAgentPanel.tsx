@@ -10,6 +10,7 @@ import {
 import type {
   DealerConvention,
   OptionsChainDataset,
+  OptionsChartDesign,
   OptionsExpiryFilter,
   OptionsUnderlying,
 } from '../types/market';
@@ -20,11 +21,29 @@ import {
 } from '../utils/optionsGex';
 import { OptionsGexChart } from './OptionsGexChart';
 
+const EXPIRY_FILTER_OPTIONS: Array<{
+  id: OptionsExpiryFilter;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: 'ALL', shortLabel: 'Todas', description: 'Todos los vencimientos disponibles' },
+  { id: '0DTE', shortLabel: '0DTE', description: 'Solo mismo día (0 DTE)' },
+  { id: '1D', shortLabel: '1D', description: 'Hasta 1 día (≤ 1 DTE)' },
+  { id: '2D', shortLabel: '2D', description: 'Hasta 2 días (≤ 2 DTE)' },
+  { id: '3D', shortLabel: '3D', description: 'Hasta 3 días (≤ 3 DTE)' },
+  { id: '4D', shortLabel: '4D', description: 'Hasta 4 días (≤ 4 DTE)' },
+  { id: '5D', shortLabel: '5D', description: 'Hasta 5 días (≤ 5 DTE)' },
+  { id: '1W', shortLabel: '1W', description: '1 semana (≤ 7 DTE)' },
+  { id: 'MONTHLY', shortLabel: 'Mensuales', description: 'Más de 1 semana (> 7 DTE)' },
+];
+
 interface OptionsAgentPanelProps {
   underlying: OptionsUnderlying;
   onUnderlyingChange: (u: OptionsUnderlying) => void;
   expiryFilter: OptionsExpiryFilter;
   onExpiryFilterChange: (f: OptionsExpiryFilter) => void;
+  chartDesign?: OptionsChartDesign;
+  onChartDesignChange?: (d: OptionsChartDesign) => void;
   convention: DealerConvention;
   onConventionChange: (c: DealerConvention) => void;
   strikeWindowPct: 5 | 8 | 12;
@@ -62,6 +81,8 @@ export function OptionsAgentPanel({
   onUnderlyingChange,
   expiryFilter,
   onExpiryFilterChange,
+  chartDesign,
+  onChartDesignChange,
   convention,
   onConventionChange,
   strikeWindowPct,
@@ -232,86 +253,110 @@ export function OptionsAgentPanel({
           </div>
         </div>
 
-        <div className="border-t border-[#F1F5F9] pt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 text-xs">
-          {/* Selector Subyacente */}
-          <div className="space-y-1.5">
-            <span className="block font-semibold text-[#475569]">Subyacente Analizado</span>
-            <div className="inline-flex w-full p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-              {(['SPX', 'SPY'] as const).map((u) => {
-                const active = underlying === u;
-                return (
-                  <button
-                    key={u}
-                    type="button"
-                    disabled={isLoading}
-                    onClick={() => onUnderlyingChange(u)}
-                    className={`flex-1 px-3 py-1.5 rounded-md font-mono font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
-                        : 'text-[#64748B] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    {u === 'SPX' ? 'SPX (Índice)' : 'SPY (ETF Proxy)'}
-                  </button>
-                );
-              })}
+        <div className="border-t border-[#F1F5F9] pt-4 space-y-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Selector Subyacente */}
+            <div className="space-y-1.5">
+              <span className="block font-semibold text-[#475569]">Subyacente Analizado</span>
+              <div className="inline-flex w-full p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                {(['SPX', 'SPY'] as const).map((u) => {
+                  const active = underlying === u;
+                  return (
+                    <button
+                      key={u}
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() => onUnderlyingChange(u)}
+                      className={`flex-1 px-3 py-1.5 rounded-md font-mono font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
+                          : 'text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {u === 'SPX' ? 'SPX (Índice)' : 'SPY (ETF Proxy)'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Convención de Dealer */}
+            <label className="space-y-1.5 block">
+              <span className="block font-semibold text-[#475569]">
+                Convención de Posicionamiento Dealer
+              </span>
+              <select
+                value={convention}
+                onChange={(e) => onConventionChange(e.target.value as DealerConvention)}
+                className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="STANDARD_LONG_CALL_SHORT_PUT">
+                  Estándar: Long Call (+) / Short Put (-)
+                </option>
+                <option value="SHORT_CALL_LONG_PUT">
+                  Inversa: Short Call (-) / Long Put (+)
+                </option>
+              </select>
+            </label>
+
+            {/* Rango alrededor del Spot */}
+            <div className="space-y-1.5">
+              <span className="block font-semibold text-[#475569]">Rango Strikes (± Spot)</span>
+              <div className="inline-flex w-full p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                {([5, 8, 12] as const).map((pct) => {
+                  const active = strikeWindowPct === pct;
+                  return (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => onStrikeWindowPctChange(pct)}
+                      className={`flex-1 px-2.5 py-1.5 rounded-md font-mono font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
+                          : 'text-[#64748B] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      ±{pct}%
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* Filtro Vencimientos */}
-          <label className="space-y-1.5 block">
-            <span className="block font-semibold text-[#475569]">
-              Vencimientos (0DTE vs Mensuales)
-            </span>
-            <select
-              value={expiryFilter}
-              onChange={(e) => onExpiryFilterChange(e.target.value as OptionsExpiryFilter)}
-              className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="ALL">Todos los vencimientos disponibles</option>
-              <option value="0DTE">Solo 0DTE (≤ 1 día · Impacto Intradía)</option>
-              <option value="WEEKLY">Solo Semanales (2–7 DTE)</option>
-              <option value="MONTHLY">Mensuales / Trimestrales (&gt; 7 DTE)</option>
-            </select>
-          </label>
-
-          {/* Convención de Dealer */}
-          <label className="space-y-1.5 block">
-            <span className="block font-semibold text-[#475569]">
-              Convención de Posicionamiento Dealer
-            </span>
-            <select
-              value={convention}
-              onChange={(e) => onConventionChange(e.target.value as DealerConvention)}
-              className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="STANDARD_LONG_CALL_SHORT_PUT">
-                Estándar: Long Call (+) / Short Put (-)
-              </option>
-              <option value="SHORT_CALL_LONG_PUT">
-                Inversa: Short Call (-) / Long Put (+)
-              </option>
-            </select>
-          </label>
-
-          {/* Rango alrededor del Spot */}
+          {/* Selector temporal rápido: Todas · 0DTE · 1D · 2D · 3D · 4D · 5D · 1W · Mensuales */}
           <div className="space-y-1.5">
-            <span className="block font-semibold text-[#475569]">Rango Strikes (± Spot)</span>
-            <div className="inline-flex w-full p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-              {([5, 8, 12] as const).map((pct) => {
-                const active = strikeWindowPct === pct;
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#475569]">
+                Horizonte de Tiempo / Vencimientos
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                {EXPIRY_FILTER_OPTIONS.find((o) => o.id === expiryFilter)?.description}
+                {analysis
+                  ? ` · ${analysis.summary.validContractsUsed.toLocaleString('es-ES')} contratos (${analysis.summary.activeExpirationsCount} venc.)`
+                  : ''}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Selector de horizonte temporal de opciones"
+              className="flex flex-wrap items-center gap-1 p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg"
+            >
+              {EXPIRY_FILTER_OPTIONS.map((opt) => {
+                const active = expiryFilter === opt.id;
                 return (
                   <button
-                    key={pct}
+                    key={opt.id}
                     type="button"
-                    onClick={() => onStrikeWindowPctChange(pct)}
-                    className={`flex-1 px-2.5 py-1.5 rounded-md font-mono font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    title={opt.description}
+                    onClick={() => onExpiryFilterChange(opt.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       active
-                        ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
-                        : 'text-[#64748B] hover:text-[#0F172A]'
+                        ? 'bg-[#0F172A] text-white shadow-xs'
+                        : 'text-[#475569] hover:text-[#0F172A] hover:bg-white'
                     }`}
                   >
-                    ±{pct}%
+                    {opt.shortLabel}
                   </button>
                 );
               })}
@@ -443,6 +488,37 @@ export function OptionsAgentPanel({
       {/* Contenido completo estructurado en 4 bloques estrictos */}
       {!isLoading && dataset && analysis && (
         <>
+          {analysis.summary.validContractsUsed === 0 && (
+            <section className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#92400E]">
+              <div className="space-y-0.5">
+                <strong className="block text-[#78350F]">
+                  Sin vencimientos activos en el horizonte {expiryFilter}
+                </strong>
+                <span>
+                  {dataset.expirationsAvailable.length > 0
+                    ? `Próximo vencimiento disponible en la cadena real: ${dataset.expirationsAvailable[0]}. No se inventan contratos fuera de mercado.`
+                    : 'No hay contratos válidos para este filtro temporal.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onExpiryFilterChange('1W')}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#F59E0B] text-[#78350F] font-semibold hover:bg-[#FEF3C7] whitespace-nowrap shrink-0"
+                >
+                  Ver 1W (≤ 7 días)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onExpiryFilterChange('ALL')}
+                  className="px-3 py-1.5 rounded-lg bg-[#0F172A] text-white font-semibold hover:bg-[#1E293B] whitespace-nowrap shrink-0"
+                >
+                  Ver Todas
+                </button>
+              </div>
+            </section>
+          )}
+
           {/* 1. RESUMEN EJECUTIVO Y RÉGIMEN DE GAMMA */}
           <section
             aria-label="1. Resumen ejecutivo y régimen de Gamma"
@@ -731,7 +807,10 @@ export function OptionsAgentPanel({
           <section aria-label="3. Gráfico del Gamma del mercado">
             <OptionsGexChart
               strikes={analysis.visibleStrikes}
+              gammaCurve={analysis.gammaCurve}
               summary={analysis.summary}
+              chartDesign={chartDesign}
+              onChartDesignChange={onChartDesignChange}
             />
           </section>
 

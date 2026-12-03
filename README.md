@@ -36,7 +36,7 @@ El repositorio es **100% dual-compatible**:
     3. **Punto 1 + 2**: Síntesis y cálculo de la **probabilidad empírica (%) de que el precio suba** en horizontes `+3`, `+5` y `+10` velas.
   - **Modo F — Agente de Opciones (Gamma Exposure · GEX SPX/SPY)**: Agente cuantitativo de derivados y microestructura de *dealers* conectado en vivo a fuentes públicas gratuitas (**Cboe Delayed Quotes API** con respaldo **Yahoo Finance / `yfinance`**):
     - Calcula `GEX_K = Γ_K × OI_K × 100 × S² × 0,01` sin inventar valores cuando faltan OI o griegas (auditoría explícita y marca de tiempo/latencia).
-    - Identifica **Gamma Flip**, **Call Wall**, **Put Wall**, desglose **0DTE** vs semanales/mensuales, perfil gráfico interactivo por strike, separación estricta **Hecho / Supuesto / Interpretación** y script Python autocontenido reproducible.
+    - Identifica **Gamma Flip**, **Call Wall**, **Put Wall**, desglose **0DTE** vs semanales/mensuales, filtro temporal rápido (**0DTE, 1D, 2D, 3D, 4D, 5D, 1W, Mensuales**), **4 diseños elegibles del gráfico GEX** (Columnas Verticales, Curva & Gamma Flip, Calls vs Puts y Escalera Horizontal), separación **Hecho / Supuesto / Interpretación** y script Python autocontenido reproducible.
 - **Control Anti-Errores, Caché TTL 5 min y Exportación**:
   - Cancelación instantánea con `AbortController`, descarga por lotes controlados (`6` tickers cada `300 ms` en navegador / `yf.download` vectorizado en Streamlit), micro-barras centradas en `0.00%`, enlaces directos a Yahoo Finance, **Exportar CSV** (Excel regional español UTF-8 BOM + `;`) y **Copiar Tickers** para TradingView.
 - **Pipeline GitHub Actions (`.github/workflows/ci.yml`)**: Valida `tsc --noEmit`, `npm run build`, `py_compile`, paridad matemática y conteo de `data/tickers.json` en cada *push* o *pull request*.
@@ -68,7 +68,7 @@ El repositorio es **100% dual-compatible**:
 │   │   ├── MethodologyView.tsx
 │   │   ├── OmittedTickersPanel.tsx
 │   │   ├── OptionsAgentPanel.tsx    # Panel ejecutivo Modo F: Agente de Opciones GEX (4 bloques + script)
-│   │   ├── OptionsGexChart.tsx      # Gráfico SVG horizontal GEX por strike (Spot, Flip, Call/Put Wall)
+│   │   ├── OptionsGexChart.tsx      # 4 diseños elegibles de gráfico GEX (Columnas, Curva Flip, Bilateral y Escalera)
 │   │   ├── ResultsTable.tsx         # Tabla ordenable, Watchlist, MACD, RSI, Prob. Rebote/MACD (%) y micro-barras
 │   │   ├── ScannerControls.tsx      # Selectores de mercado, filtros técnicos y modos A–F
 │   │   ├── StatisticalAgentPanel.tsx # Panel ejecutivo Modo D: monitorización global (580) y modelos en %

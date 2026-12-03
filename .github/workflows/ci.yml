@@ -97,15 +97,25 @@ jobs:
           sample_contracts = [
               {"symbol": "SPXW_P5800", "underlying": "SPX", "expiration": "2026-12-02", "dte_days": 0, "bucket": "0DTE", "option_type": "put", "strike": 5800.0, "open_interest": 12000, "volume": 3500, "implied_volatility": 0.19, "gamma": None},
               {"symbol": "SPXW_C6100", "underlying": "SPX", "expiration": "2026-12-02", "dte_days": 0, "bucket": "0DTE", "option_type": "call", "strike": 6100.0, "open_interest": 14000, "volume": 4200, "implied_volatility": 0.15, "gamma": None},
+              {"symbol": "SPXW_C6020_2D", "underlying": "SPX", "expiration": "2026-12-04", "dte_days": 2, "bucket": "WEEKLY", "option_type": "call", "strike": 6020.0, "open_interest": 9000, "volume": 1200, "implied_volatility": 0.145, "gamma": 0.0028},
+              {"symbol": "SPXW_P5940_4D", "underlying": "SPX", "expiration": "2026-12-06", "dte_days": 4, "bucket": "WEEKLY", "option_type": "put", "strike": 5940.0, "open_interest": 11000, "volume": 1400, "implied_volatility": 0.165, "gamma": 0.0024},
               {"symbol": "SPX_C6050", "underlying": "SPX", "expiration": "2026-12-18", "dte_days": 16, "bucket": "MONTHLY", "option_type": "call", "strike": 6050.0, "open_interest": 22000, "volume": 1900, "implied_volatility": 0.14, "gamma": 0.0021},
               {"symbol": "SPX_P5900", "underlying": "SPX", "expiration": "2026-12-18", "dte_days": 16, "bucket": "MONTHLY", "option_type": "put", "strike": 5900.0, "open_interest": 18000, "volume": 1500, "implied_volatility": 0.17, "gamma": 0.0019},
               {"symbol": "SPX_MISSING_OI", "underlying": "SPX", "expiration": "2026-12-18", "dte_days": 16, "bucket": "MONTHLY", "option_type": "call", "strike": 6200.0, "open_interest": 0, "volume": 10, "implied_volatility": 0.14, "gamma": 0.001},
           ]
           gex_res = compute_options_gex_analysis(sample_contracts, 5980.0, "SPX")
-          assert gex_res.summary.valid_contracts_used == 4
+          assert gex_res.summary.valid_contracts_used == 6
           assert gex_res.summary.omitted_contracts_count == 1
           assert gex_res.summary.call_wall == 6050.0
           assert gex_res.summary.put_wall == 5900.0
+          assert len(gex_res.gamma_curve) >= 2
           assert abs((gex_res.summary.dte0_share_pct + gex_res.summary.weekly_share_pct + gex_res.summary.monthly_share_pct) - 100.0) < 1e-6
-          print("CI Python checks OK: 580 tickers, SMA/RSI/MACD/ATR/GoldenCross/ModoC/ModoD/ModoE/ModoF/4h verified.")
+
+          assert compute_options_gex_analysis(sample_contracts, 5980.0, "SPX", expiry_filter="1D").summary.valid_contracts_used == 2
+          assert compute_options_gex_analysis(sample_contracts, 5980.0, "SPX", expiry_filter="2D").summary.valid_contracts_used == 3
+          assert compute_options_gex_analysis(sample_contracts, 5980.0, "SPX", expiry_filter="3D").summary.valid_contracts_used == 3
+          assert compute_options_gex_analysis(sample_contracts, 5980.0, "SPX", expiry_filter="4D").summary.valid_contracts_used == 4
+          assert compute_options_gex_analysis(sample_contracts, 5980.0, "SPX", expiry_filter="1W").summary.valid_contracts_used == 4
+          assert compute_options_gex_analysis(sample_contracts, 5980.0, "SPX", expiry_filter="MONTHLY").summary.valid_contracts_used == 2
+          print("CI Python checks OK: 580 tickers, SMA/RSI/MACD/ATR/GoldenCross/ModoC/ModoD/ModoE/ModoF(1D-1W+curve)/4h verified.")
           EOF

@@ -3,6 +3,7 @@ import type {
   OptionContractQuote,
   OptionsExpiryBucket,
   OptionsExpiryFilter,
+  OptionsGammaCurvePoint,
   OptionsGexAnalysis,
   OptionsStrikeGexRow,
   OptionsUnderlying,
@@ -13,6 +14,34 @@ export const DEFAULT_RISK_FREE_RATE = 0.0425;
 export const DEFAULT_DIVIDEND_YIELD = 0.013;
 export const MIN_TIME_TO_EXPIRY_YEARS = 1 / (365 * 6.5);
 const INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
+
+export const EXPIRY_FILTER_MAX_DTE: Record<string, number> = {
+  '0DTE': 0,
+  '1D': 1,
+  '2D': 2,
+  '3D': 3,
+  '4D': 4,
+  '5D': 5,
+  '1W': 7,
+};
+
+/**
+ * Evalúa si un contrato entra en el horizonte temporal seleccionado (1D, 2D, 3D, 4D, 5D, 1W, 0DTE, Mensuales).
+ */
+export function matchesExpiryFilter(
+  dteDays: number,
+  bucket: OptionsExpiryBucket,
+  expiryFilter: OptionsExpiryFilter
+): boolean {
+  if (expiryFilter === 'ALL') return true;
+  if (expiryFilter === 'MONTHLY') return dteDays > 7;
+  if (expiryFilter === 'WEEKLY') return bucket === 'WEEKLY' || (dteDays >= 2 && dteDays <= 7);
+  const maxDte = EXPIRY_FILTER_MAX_DTE[expiryFilter];
+  if (typeof maxDte === 'number') {
+    return dteDays <= maxDte;
+  }
+  return bucket === expiryFilter;
+}
 
 /**
  * Clasifica un vencimiento en 0DTE (<=1 día), Semanal (2-7 días) o Mensual/Trimestral (>7 días).
@@ -204,10 +233,9 @@ export function computeOptionsGexAnalysis(
   const monthlySharePct =
     totalBucketGross > 0 ? (monthlyGrossGex / totalBucketGross) * 100 : 0;
 
-  const activeContracts = validatedAll.filter((item) => {
-    if (expiryFilter === 'ALL') return true;
-    return item.contract.bucket === expiryFilter;
-  });
+  const activeContracts = validatedAll.filter((item) =>
+    matchesExpiryFilter(item.contract.dteDays, item.contract.bucket, expiryFilter)
+  );
 
   interface StrikeAccumulator {
     strike: number;
@@ -331,6 +359,7 @@ export function computeOptionsGexAnalysis(
   let gammaFlip: number | null = null;
   let gammaFlipMethod: 'BS_REVALUATION' | 'CUMULATIVE_STRIKE' | 'NONE_IN_RANGE' =
     'NONE_IN_RANGE';
+  let gammaCurve: OptionsGammaCurvePoint[] = [];
 
   if (
     spotPrice > 0 &&
@@ -361,6 +390,8 @@ export function computeOptionsGexAnalysis(
       gridPoints.push({ s: sCand, netGex: netAtCand });
     }
 
+    gammaCurve = gridPoints.map((p) => ({ spot: p.s, netGex: p.netGex }));
+
     const negToPosCrossings: number[] = [];
     const anyCrossings: number[] = [];
     for (let idx = 1; idx < gridPoints.length; idx++) {
@@ -388,7 +419,7 @@ export function computeOptionsGexAnalysis(
   }
 
   // Fallback determinista si faltan IVs en toda la cadena: cruce en strikes acumulados ordenados
-  if (gammaFlip === null && sortedAccumulators.length >= 2) {
+  if (sortedAccumulators.length >= 2 && (gammaFlip === null || gammaCurve.length === 0)) {
     const windowAcc = sortedAccumulators.filter(
       (r) => r.strike >= spotPrice * 0.85 && r.strike <= spotPrice * 1.15
     );
@@ -399,21 +430,26 @@ export function computeOptionsGexAnalysis(
       runningNet += r.callGex * callSign + r.putGexAbs * putSign;
       cumPoints.push({ strike: r.strike, cumNet: runningNet });
     }
-    const candidates: number[] = [];
-    for (let i = 1; i < cumPoints.length; i++) {
-      const a = cumPoints[i - 1];
-      const b = cumPoints[i];
-      if ((a.cumNet < 0 && b.cumNet >= 0) || (a.cumNet > 0 && b.cumNet <= 0)) {
-        const denom = b.cumNet - a.cumNet;
-        const frac = Math.abs(denom) > 1e-12 ? -a.cumNet / denom : 0.5;
-        candidates.push(a.strike + frac * (b.strike - a.strike));
-      }
+    if (gammaCurve.length === 0) {
+      gammaCurve = cumPoints.map((p) => ({ spot: p.strike, netGex: p.cumNet }));
     }
-    if (candidates.length > 0) {
-      gammaFlip = candidates.reduce((best, curr) =>
-        Math.abs(curr - spotPrice) < Math.abs(best - spotPrice) ? curr : best
-      );
-      gammaFlipMethod = 'CUMULATIVE_STRIKE';
+    if (gammaFlip === null) {
+      const candidates: number[] = [];
+      for (let i = 1; i < cumPoints.length; i++) {
+        const a = cumPoints[i - 1];
+        const b = cumPoints[i];
+        if ((a.cumNet < 0 && b.cumNet >= 0) || (a.cumNet > 0 && b.cumNet <= 0)) {
+          const denom = b.cumNet - a.cumNet;
+          const frac = Math.abs(denom) > 1e-12 ? -a.cumNet / denom : 0.5;
+          candidates.push(a.strike + frac * (b.strike - a.strike));
+        }
+      }
+      if (candidates.length > 0) {
+        gammaFlip = candidates.reduce((best, curr) =>
+          Math.abs(curr - spotPrice) < Math.abs(best - spotPrice) ? curr : best
+        );
+        gammaFlipMethod = 'CUMULATIVE_STRIKE';
+      }
     }
   }
 
@@ -525,6 +561,7 @@ export function computeOptionsGexAnalysis(
     },
     allStrikes,
     visibleStrikes,
+    gammaCurve,
   };
 }
 

@@ -11,6 +11,23 @@ MIN_TIME_TO_EXPIRY_YEARS = 1.0 / (365.0 * 6.5)
 INV_SQRT_2PI = 1.0 / math.sqrt(2.0 * math.pi)
 
 
+EXPIRY_FILTER_MAX_DTE: Dict[str, int] = {
+    "0DTE": 0,
+    "1D": 1,
+    "2D": 2,
+    "3D": 3,
+    "4D": 4,
+    "5D": 5,
+    "1W": 7,
+}
+
+
+@dataclass
+class OptionsGammaCurvePoint:
+    spot: float
+    net_gex: float
+
+
 @dataclass
 class OptionsStrikeGexRow:
     strike: float
@@ -70,6 +87,20 @@ class OptionsGexAnalysis:
     summary: OptionsGexSummary
     all_strikes: List[OptionsStrikeGexRow]
     visible_strikes: List[OptionsStrikeGexRow]
+    gamma_curve: List[OptionsGammaCurvePoint]
+
+
+def matches_expiry_filter(dte_days: int, bucket: str, expiry_filter: str) -> bool:
+    if expiry_filter == "ALL":
+        return True
+    if expiry_filter == "MONTHLY":
+        return dte_days > 7
+    if expiry_filter == "WEEKLY":
+        return bucket == "WEEKLY" or (2 <= dte_days <= 7)
+    max_dte = EXPIRY_FILTER_MAX_DTE.get(expiry_filter)
+    if max_dte is not None:
+        return dte_days <= max_dte
+    return bucket == expiry_filter
 
 
 def classify_expiry_bucket(dte_days: int) -> str:
@@ -233,6 +264,7 @@ def compute_options_gex_analysis(
                 "gamma": gamma_val,
                 "used_direct_gamma": used_direct_gamma,
                 "time_years": time_years,
+                "dte_days": dte_days,
                 "iv": iv_cand if (math.isfinite(iv_cand) and iv_cand > 0.001) else None,
                 "bucket": bucket,
             }
@@ -250,7 +282,7 @@ def compute_options_gex_analysis(
     active_contracts = [
         item
         for item in validated_all
-        if expiry_filter == "ALL" or item["bucket"] == expiry_filter
+        if matches_expiry_filter(int(item["dte_days"]), str(item["bucket"]), expiry_filter)
     ]
 
     strike_map: Dict[float, Dict[str, Any]] = {}
@@ -335,6 +367,7 @@ def compute_options_gex_analysis(
     iv_contracts = [item for item in active_contracts if item["iv"] is not None]
     gamma_flip: Optional[float] = None
     gamma_flip_method = "NONE_IN_RANGE"
+    gamma_curve: List[OptionsGammaCurvePoint] = []
 
     if (
         spot_price > 0.0
@@ -362,6 +395,8 @@ def compute_options_gex_analysis(
                 net_at_cand += gex_val * sign
             grid_points.append((s_cand, net_at_cand))
 
+        gamma_curve = [OptionsGammaCurvePoint(spot=p[0], net_gex=p[1]) for p in grid_points]
+
         neg_to_pos: List[float] = []
         any_cross: List[float] = []
         for idx in range(1, len(grid_points)):
@@ -380,7 +415,7 @@ def compute_options_gex_analysis(
             gamma_flip = min(chosen, key=lambda val: abs(val - spot_price))
             gamma_flip_method = "BS_REVALUATION"
 
-    if gamma_flip is None and len(sorted_accs) >= 2:
+    if len(sorted_accs) >= 2 and (gamma_flip is None or not gamma_curve):
         window_acc = [
             r for r in sorted_accs if spot_price * 0.85 <= r["strike"] <= spot_price * 1.15
         ]
@@ -391,17 +426,21 @@ def compute_options_gex_analysis(
             running_net += r["call_gex"] * call_sign + r["put_gex_abs"] * put_sign
             cum_points.append((r["strike"], running_net))
 
-        cands: List[float] = []
-        for idx in range(1, len(cum_points)):
-            k0, c0 = cum_points[idx - 1]
-            k1, c1 = cum_points[idx]
-            if (c0 < 0.0 and c1 >= 0.0) or (c0 > 0.0 and c1 <= 0.0):
-                denom = c1 - c0
-                frac = (-c0 / denom) if abs(denom) > 1e-12 else 0.5
-                cands.append(k0 + frac * (k1 - k0))
-        if cands:
-            gamma_flip = min(cands, key=lambda val: abs(val - spot_price))
-            gamma_flip_method = "CUMULATIVE_STRIKE"
+        if not gamma_curve:
+            gamma_curve = [OptionsGammaCurvePoint(spot=p[0], net_gex=p[1]) for p in cum_points]
+
+        if gamma_flip is None:
+            cands: List[float] = []
+            for idx in range(1, len(cum_points)):
+                k0, c0 = cum_points[idx - 1]
+                k1, c1 = cum_points[idx]
+                if (c0 < 0.0 and c1 >= 0.0) or (c0 > 0.0 and c1 <= 0.0):
+                    denom = c1 - c0
+                    frac = (-c0 / denom) if abs(denom) > 1e-12 else 0.5
+                    cands.append(k0 + frac * (k1 - k0))
+            if cands:
+                gamma_flip = min(cands, key=lambda val: abs(val - spot_price))
+                gamma_flip_method = "CUMULATIVE_STRIKE"
 
     closest_spot_strike: Optional[float] = None
     min_spot_diff = float("inf")
@@ -508,6 +547,7 @@ def compute_options_gex_analysis(
         summary=summary,
         all_strikes=all_strikes,
         visible_strikes=visible_strikes,
+        gamma_curve=gamma_curve,
     )
 
 

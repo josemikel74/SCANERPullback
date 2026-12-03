@@ -308,7 +308,23 @@ export interface SmaEvaluationOutput {
 
 export type OptionsUnderlying = 'SPX' | 'SPY';
 
-export type OptionsExpiryFilter = 'ALL' | '0DTE' | 'WEEKLY' | 'MONTHLY';
+export type OptionsExpiryFilter =
+  | 'ALL'
+  | '0DTE'
+  | '1D'
+  | '2D'
+  | '3D'
+  | '4D'
+  | '5D'
+  | '1W'
+  | 'WEEKLY'
+  | 'MONTHLY';
+
+export type OptionsChartDesign =
+  | 'VERTICAL_BARS'
+  | 'CUMULATIVE_CURVE'
+  | 'MIRROR_PROFILE'
+  | 'HORIZONTAL_LADDER';
 
 export type OptionsExpiryBucket = '0DTE' | 'WEEKLY' | 'MONTHLY';
 
@@ -375,6 +391,11 @@ export interface OptionsStrikeGexRow {
   isClosestToFlip: boolean;
 }
 
+export interface OptionsGammaCurvePoint {
+  spot: number;
+  netGex: number;
+}
+
 export interface OptionsGexSummary {
   underlying: OptionsUnderlying;
   expiryFilter: OptionsExpiryFilter;
@@ -412,5 +433,6 @@ export interface OptionsGexAnalysis {
   summary: OptionsGexSummary;
   allStrikes: OptionsStrikeGexRow[];
   visibleStrikes: OptionsStrikeGexRow[];
+  gammaCurve: OptionsGammaCurvePoint[];
 }
 

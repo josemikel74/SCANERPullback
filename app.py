@@ -60,7 +60,11 @@ from streamlit_core.yahoo_service import fetch_market_batch
 import streamlit_core.options_gex as _options_gex_mod
 import streamlit_core.options_service as _options_service_mod
 
-if "compute_options_gex_analysis" not in dir(_options_gex_mod):
+if (
+    "compute_options_gex_analysis" not in dir(_options_gex_mod)
+    or "EXPIRY_FILTER_MAX_DTE" not in dir(_options_gex_mod)
+    or "matches_expiry_filter" not in dir(_options_gex_mod)
+):
     _options_gex_mod = importlib.reload(_options_gex_mod)
 if (
     "fetch_public_options_chain" not in dir(_options_service_mod)
@@ -809,7 +813,7 @@ def render_options_gex_panel() -> None:
             "mediante fuentes públicas gratuitas (Cboe Delayed Quotes API con respaldo Yahoo Finance / yfinance)."
         )
 
-        oc1, oc2, oc3, oc4, oc5 = st.columns([1.0, 1.3, 1.5, 0.9, 1.1])
+        oc1, oc2, oc3, oc4 = st.columns([1.1, 1.6, 0.9, 1.1])
         with oc1:
             underlying = st.selectbox(
                 "Subyacente",
@@ -818,18 +822,6 @@ def render_options_gex_panel() -> None:
                 key="options_underlying_select",
             )
         with oc2:
-            expiry_filter = st.selectbox(
-                "Vencimientos",
-                options=["ALL", "0DTE", "WEEKLY", "MONTHLY"],
-                format_func=lambda x: {
-                    "ALL": "Todos los vencimientos",
-                    "0DTE": "Solo 0DTE (≤1 día)",
-                    "WEEKLY": "Semanales (2–7 DTE)",
-                    "MONTHLY": "Mensuales / Trim. (>7 DTE)",
-                }[x],
-                key="options_expiry_select",
-            )
-        with oc3:
             convention = st.selectbox(
                 "Convención Dealer",
                 options=["STANDARD_LONG_CALL_SHORT_PUT", "SHORT_CALL_LONG_PUT"],
@@ -840,7 +832,7 @@ def render_options_gex_panel() -> None:
                 ),
                 key="options_convention_select",
             )
-        with oc4:
+        with oc3:
             strike_window = st.selectbox(
                 "Rango ±Spot",
                 options=[5.0, 8.0, 12.0],
@@ -848,7 +840,7 @@ def render_options_gex_panel() -> None:
                 format_func=lambda x: f"±{int(x)}%",
                 key="options_window_select",
             )
-        with oc5:
+        with oc4:
             st.write("")
             fetch_clicked = st.button(
                 f"Actualizar {underlying}",
@@ -856,6 +848,25 @@ def render_options_gex_panel() -> None:
                 use_container_width=True,
                 key="options_fetch_btn",
             )
+
+        expiry_labels = {
+            "ALL": "Todas",
+            "0DTE": "0DTE",
+            "1D": "1D",
+            "2D": "2D",
+            "3D": "3D",
+            "4D": "4D",
+            "5D": "5D",
+            "1W": "1W",
+            "MONTHLY": "Mensuales (>7D)",
+        }
+        expiry_filter = st.radio(
+            "Horizonte de Tiempo / Vencimientos",
+            options=["ALL", "0DTE", "1D", "2D", "3D", "4D", "5D", "1W", "MONTHLY"],
+            format_func=lambda x: expiry_labels[x],
+            horizontal=True,
+            key="options_expiry_select",
+        )
 
     cached_entry = st.session_state.options_chain_cache.get(underlying)
     is_cache_fresh = (
@@ -892,6 +903,14 @@ def render_options_gex_panel() -> None:
             strike_window_pct=float(strike_window),
         )
         summary = analysis.summary
+        if summary.valid_contracts_used == 0:
+            exps_avail = cached_entry.get("expirations_available") or []
+            next_exp = exps_avail[0] if exps_avail else "N/D"
+            st.info(
+                f"Sin vencimientos activos en el horizonte `{expiry_filter}`. "
+                f"Próximo vencimiento real disponible en la cadena: `{next_exp}`. "
+                "No se inventan contratos fuera de mercado; selecciona `1W` o `Todas` para inspeccionarlo."
+            )
 
         # 1. RESUMEN EJECUTIVO Y RÉGIMEN DE GAMMA
         st.markdown("##### 1. Resumen Ejecutivo y Régimen de Gamma")
@@ -993,89 +1012,222 @@ def render_options_gex_panel() -> None:
         else:
             st.info("Sin strikes válidos dentro de la ventana seleccionada.")
 
-        # 3. GRÁFICO DEL GAMMA DEL MERCADO
+        # 3. GRÁFICO DEL GAMMA DEL MERCADO (4 DISEÑOS ELEGIBLES)
         st.markdown("##### 3. Gráfico del Gamma del Mercado (GEX por Strike)")
-        chart_mode = st.radio(
-            "Visualización GEX",
-            options=["GEX Neto", "Calls vs Puts"],
+        chart_design_labels = {
+            "VERTICAL_BARS": "Columnas Verticales (GEX Neto)",
+            "CUMULATIVE_CURVE": "Curva & Gamma Flip (Área)",
+            "MIRROR_PROFILE": "Calls (+) vs Puts (-)",
+            "HORIZONTAL_LADDER": "Escalera Horizontal",
+        }
+        chart_design = st.radio(
+            "Diseño del Gráfico GEX",
+            options=["VERTICAL_BARS", "CUMULATIVE_CURVE", "MIRROR_PROFILE", "HORIZONTAL_LADDER"],
+            format_func=lambda x: chart_design_labels[x],
             horizontal=True,
             key="options_chart_mode_radio",
         )
         if analysis.visible_strikes and go is not None:
-            strikes_y = [r.strike for r in analysis.visible_strikes]
             fig = go.Figure()
-            if chart_mode == "GEX Neto":
+            strikes_x = [r.strike for r in analysis.visible_strikes]
+
+            if chart_design == "HORIZONTAL_LADDER":
                 net_vals = [r.net_gex / 1e6 for r in analysis.visible_strikes]
                 colors = ["#059669" if v >= 0 else "#DC2626" for v in net_vals]
                 fig.add_trace(
                     go.Bar(
-                        y=strikes_y,
+                        y=strikes_x,
                         x=net_vals,
                         orientation="h",
                         marker_color=colors,
                         name="GEX Neto ($M)",
                     )
                 )
+                fig.add_hline(
+                    y=summary.spot_price,
+                    line_dash="dash",
+                    line_color="#0F172A",
+                    annotation_text=f"Spot {summary.spot_price:.2f}",
+                    annotation_position="top right",
+                )
+                if summary.gamma_flip is not None:
+                    fig.add_hline(
+                        y=summary.gamma_flip,
+                        line_dash="dot",
+                        line_color="#4338CA",
+                        annotation_text=f"Gamma Flip {summary.gamma_flip:.1f}",
+                        annotation_position="bottom right",
+                    )
+                if summary.call_wall is not None:
+                    fig.add_hline(
+                        y=summary.call_wall,
+                        line_dash="dot",
+                        line_color="#059669",
+                        annotation_text=f"Call Wall {summary.call_wall:.0f}",
+                        annotation_position="top left",
+                    )
+                if summary.put_wall is not None:
+                    fig.add_hline(
+                        y=summary.put_wall,
+                        line_dash="dot",
+                        line_color="#DC2626",
+                        annotation_text=f"Put Wall {summary.put_wall:.0f}",
+                        annotation_position="bottom left",
+                    )
+                fig.update_layout(
+                    height=520,
+                    template="plotly_white",
+                    xaxis_title="GEX Neto ($ Millones por 1% Spot)",
+                    yaxis_title=f"Strike ({summary.underlying})",
+                    margin=dict(l=16, r=24, t=28, b=16),
+                )
             else:
-                fig.add_trace(
-                    go.Bar(
-                        y=strikes_y,
-                        x=[r.call_gex_signed / 1e6 for r in analysis.visible_strikes],
-                        orientation="h",
-                        marker_color="#059669",
-                        name="Call GEX ($M)",
+                if chart_design == "VERTICAL_BARS":
+                    net_vals = [r.net_gex / 1e6 for r in analysis.visible_strikes]
+                    colors = ["#059669" if v >= 0 else "#DC2626" for v in net_vals]
+                    fig.add_trace(
+                        go.Bar(
+                            x=strikes_x,
+                            y=net_vals,
+                            marker_color=colors,
+                            name="GEX Neto ($M)",
+                        )
                     )
-                )
-                fig.add_trace(
-                    go.Bar(
-                        y=strikes_y,
-                        x=[r.put_gex_signed / 1e6 for r in analysis.visible_strikes],
-                        orientation="h",
-                        marker_color="#DC2626",
-                        name="Put GEX ($M)",
+                elif chart_design == "MIRROR_PROFILE":
+                    fig.add_trace(
+                        go.Bar(
+                            x=strikes_x,
+                            y=[r.call_gex_signed / 1e6 for r in analysis.visible_strikes],
+                            marker_color="rgba(5, 150, 105, 0.72)",
+                            name="Call GEX ($M)",
+                        )
                     )
-                )
-                fig.update_layout(barmode="overlay")
+                    fig.add_trace(
+                        go.Bar(
+                            x=strikes_x,
+                            y=[r.put_gex_signed / 1e6 for r in analysis.visible_strikes],
+                            marker_color="rgba(220, 38, 38, 0.72)",
+                            name="Put GEX ($M)",
+                        )
+                    )
+                    fig.add_trace(
+                        go.Scatter(
+                            x=strikes_x,
+                            y=[r.net_gex / 1e6 for r in analysis.visible_strikes],
+                            mode="lines+markers",
+                            line=dict(color="#0F172A", width=2),
+                            marker=dict(size=4, color="#0F172A"),
+                            name="GEX Neto ($M)",
+                        )
+                    )
+                    fig.update_layout(barmode="overlay")
+                else:
+                    # CUMULATIVE_CURVE
+                    s_min = min(strikes_x)
+                    s_max = max(strikes_x)
+                    margin_s = max(1e-6, (s_max - s_min) * 0.04)
+                    curve_pts = [
+                        p
+                        for p in (analysis.gamma_curve or [])
+                        if (s_min - margin_s) <= p.spot <= (s_max + margin_s)
+                    ]
+                    if len(curve_pts) < 4:
+                        curve_pts = list(analysis.gamma_curve or [])
+                    if curve_pts:
+                        cx = [p.spot for p in curve_pts]
+                        cy = [p.net_gex / 1e6 for p in curve_pts]
+                        cy_pos = [max(0.0, v) for v in cy]
+                        cy_neg = [min(0.0, v) for v in cy]
+                        fig.add_trace(
+                            go.Scatter(
+                                x=cx,
+                                y=cy_pos,
+                                mode="lines",
+                                line=dict(width=0),
+                                fill="tozeroy",
+                                fillcolor="rgba(5, 150, 105, 0.20)",
+                                name="Zona Gamma (+)",
+                                hoverinfo="skip",
+                            )
+                        )
+                        fig.add_trace(
+                            go.Scatter(
+                                x=cx,
+                                y=cy_neg,
+                                mode="lines",
+                                line=dict(width=0),
+                                fill="tozeroy",
+                                fillcolor="rgba(220, 38, 38, 0.20)",
+                                name="Zona Gamma (-)",
+                                hoverinfo="skip",
+                            )
+                        )
+                        fig.add_trace(
+                            go.Scatter(
+                                x=cx,
+                                y=cy,
+                                mode="lines",
+                                line=dict(color="#1E293B", width=2.4),
+                                name="Perfil Curvo GEX ($M)",
+                            )
+                        )
+                        if summary.gamma_flip is not None:
+                            fig.add_trace(
+                                go.Scatter(
+                                    x=[summary.gamma_flip],
+                                    y=[0.0],
+                                    mode="markers",
+                                    marker=dict(
+                                        size=10,
+                                        color="#4338CA",
+                                        line=dict(color="#FFFFFF", width=2),
+                                    ),
+                                    name=f"Cruce Gamma Flip ({summary.gamma_flip:.1f})",
+                                )
+                            )
 
-            fig.add_hline(
-                y=summary.spot_price,
-                line_dash="dash",
-                line_color="#0F172A",
-                annotation_text=f"Spot {summary.spot_price:.2f}",
-                annotation_position="top right",
-            )
-            if summary.gamma_flip is not None:
-                fig.add_hline(
-                    y=summary.gamma_flip,
-                    line_dash="dot",
-                    line_color="#4338CA",
-                    annotation_text=f"Gamma Flip {summary.gamma_flip:.1f}",
-                    annotation_position="bottom right",
+                fig.add_hline(y=0.0, line_color="#64748B", line_width=1.2)
+                fig.add_vline(
+                    x=summary.spot_price,
+                    line_dash="dash",
+                    line_color="#0F172A",
+                    annotation_text=f"Spot {summary.spot_price:.2f}",
+                    annotation_position="top right",
                 )
-            if summary.call_wall is not None:
-                fig.add_hline(
-                    y=summary.call_wall,
-                    line_dash="dot",
-                    line_color="#059669",
-                    annotation_text=f"Call Wall {summary.call_wall:.0f}",
-                    annotation_position="top left",
-                )
-            if summary.put_wall is not None:
-                fig.add_hline(
-                    y=summary.put_wall,
-                    line_dash="dot",
-                    line_color="#DC2626",
-                    annotation_text=f"Put Wall {summary.put_wall:.0f}",
-                    annotation_position="bottom left",
+                if summary.gamma_flip is not None:
+                    fig.add_vline(
+                        x=summary.gamma_flip,
+                        line_dash="dot",
+                        line_color="#4338CA",
+                        annotation_text=f"Flip {summary.gamma_flip:.1f}",
+                        annotation_position="top left",
+                    )
+                if summary.call_wall is not None:
+                    fig.add_vline(
+                        x=summary.call_wall,
+                        line_dash="dot",
+                        line_color="#059669",
+                        annotation_text=f"Call Wall {summary.call_wall:.0f}",
+                        annotation_position="bottom right",
+                    )
+                if summary.put_wall is not None:
+                    fig.add_vline(
+                        x=summary.put_wall,
+                        line_dash="dot",
+                        line_color="#DC2626",
+                        annotation_text=f"Put Wall {summary.put_wall:.0f}",
+                        annotation_position="bottom left",
+                    )
+
+                fig.update_layout(
+                    height=470,
+                    template="plotly_white",
+                    xaxis_title=f"Strike / Nivel Subyacente ({summary.underlying})",
+                    yaxis_title="GEX ($ Millones por 1% Spot)",
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                    margin=dict(l=16, r=24, t=42, b=16),
                 )
 
-            fig.update_layout(
-                height=520,
-                template="plotly_white",
-                xaxis_title="GEX ($ Millones por 1% Spot)",
-                yaxis_title="Strike",
-                margin=dict(l=16, r=24, t=24, b=16),
-            )
             st.plotly_chart(fig, use_container_width=True, key="options_gex_plotly")
         elif analysis.visible_strikes:
             st.bar_chart(
@@ -2552,7 +2704,8 @@ def main() -> None:
               calcula la probabilidad empírica (%) de que el precio suba a `+3`, `+5` y `+10` velas sobre las 580 acciones.
             - **Modo F — Agente de Opciones (GEX SPX/SPY)**: Calcula el perfil de Exposición a Gamma (`GEX_K = Γ_K × OI_K × 100 × S² × 0.01`)
               sobre cadenas reales públicas (Cboe Delayed Quotes API / respaldo `yfinance`), identificando **Gamma Flip**, **Call Wall**,
-              **Put Wall** y peso **0DTE** vs vencimientos mensuales, junto con script Python autocontenido reproducible.
+              **Put Wall**, horizontes temporales seleccionables (**0DTE, 1D, 2D, 3D, 4D, 5D, 1W y Mensuales**), **4 diseños elegibles de gráfico GEX**
+              (Columnas Verticales, Curva & Gamma Flip, Calls vs Puts y Escalera Horizontal) y script Python autocontenido reproducible.
             - **Visor Interactivo Watchlist**: Permite seleccionar cualquier acción de tu lista de seguimiento para visualizar
               su gráfico OHLC en tiempo real con SMA 50/200, MACD (12, 26, 9), RSI (14) y ATR (14).
             - **Filtros Técnicos Avanzados**: Golden Cross (`SMA 50 > SMA 200`), Cruce MACD al alza, RSI(14) de Wilder,
