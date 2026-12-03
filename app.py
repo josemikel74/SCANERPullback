@@ -62,7 +62,11 @@ import streamlit_core.options_service as _options_service_mod
 
 if "compute_options_gex_analysis" not in dir(_options_gex_mod):
     _options_gex_mod = importlib.reload(_options_gex_mod)
-if "fetch_public_options_chain" not in dir(_options_service_mod):
+if (
+    "fetch_public_options_chain" not in dir(_options_service_mod)
+    or "CBOE_HEADERS" not in dir(_options_service_mod)
+    or "STANDARD_OCC_ROOTS" not in dir(_options_service_mod)
+):
     _options_service_mod = importlib.reload(_options_service_mod)
 
 compute_options_gex_analysis = _options_gex_mod.compute_options_gex_analysis
@@ -795,14 +799,14 @@ def render_options_gex_panel() -> None:
     """Renderiza el flujo completo de 4 bloques del Modo F: Agente de Opciones (GEX SPX/SPY)."""
     if "options_chain_cache" not in st.session_state:
         st.session_state.options_chain_cache = {}
-    if "options_last_error" not in st.session_state:
-        st.session_state.options_last_error = None
+    if "options_last_errors" not in st.session_state:
+        st.session_state.options_last_errors = {}
 
     with st.container(border=True):
         st.markdown("#### Modo F · Agente Cuantitativo de Opciones y Gamma Exposure (GEX)")
         st.caption(
             "Posicionamiento estimado de dealers (market makers) en el índice S&P 500 (**SPX** o su proxy líquido **SPY**) "
-            "mediante fuentes públicas gratuitas (Cboe Delayed Quotes API con respaldo yfinance)."
+            "mediante fuentes públicas gratuitas (Cboe Delayed Quotes API con respaldo Yahoo Finance / yfinance)."
         )
 
         oc1, oc2, oc3, oc4, oc5 = st.columns([1.0, 1.3, 1.5, 0.9, 1.1])
@@ -858,28 +862,31 @@ def render_options_gex_panel() -> None:
         cached_entry is not None
         and (time.time() * 1000.0 - float(cached_entry.get("fetched_at_ms", 0))) < CACHE_TTL_SECONDS * 1000.0
     )
+    last_err = st.session_state.options_last_errors.get(underlying)
 
-    if fetch_clicked or (not is_cache_fresh and st.session_state.options_last_error is None):
-        with st.spinner(f"Consultando cadena pública gratuita de {underlying} (Cboe / yfinance)..."):
+    if fetch_clicked or (not is_cache_fresh and last_err is None):
+        with st.spinner(f"Consultando cadena pública gratuita de {underlying} (Cboe / Yahoo Finance)..."):
             try:
                 dataset = fetch_public_options_chain(underlying)
                 st.session_state.options_chain_cache[underlying] = dataset
-                st.session_state.options_last_error = None
+                st.session_state.options_last_errors.pop(underlying, None)
                 cached_entry = dataset
+                last_err = None
             except Exception as exc:
-                st.session_state.options_last_error = str(exc)
+                last_err = str(exc)
+                st.session_state.options_last_errors[underlying] = last_err
 
-    if st.session_state.options_last_error and not cached_entry:
+    if last_err and not cached_entry:
         st.error(
-            f"No se pudo descargar la cadena pública real de {underlying}: "
-            f"{st.session_state.options_last_error}. "
+            f"No se pudo descargar la cadena pública real de {underlying}: {last_err}. "
             "No se inventan valores sintéticos de OI ni griegas."
         )
     elif cached_entry is not None:
+        effective_underlying = str(cached_entry.get("underlying") or underlying)
         analysis = compute_options_gex_analysis(
             cached_entry["contracts"],
             float(cached_entry["spot_price"]),
-            underlying,
+            effective_underlying,
             expiry_filter=expiry_filter,
             convention=convention,
             strike_window_pct=float(strike_window),
@@ -897,8 +904,11 @@ def render_options_gex_panel() -> None:
                 else "Gamma Neto Neutral"
             )
         )
+        proxy_note = ""
+        if cached_entry.get("proxy_for_underlying"):
+            proxy_note = f" (Proxy líquido de {cached_entry['proxy_for_underlying']})"
         st.caption(
-            f"Subyacente: **{cached_entry['underlying']}** · "
+            f"Subyacente: **{effective_underlying}{proxy_note}** · "
             f"Marca de tiempo: **{cached_entry['data_timestamp_iso']}** · "
             f"Fuente: **{cached_entry['source_label']}** · "
             f"Régimen: **{regime_label}**"

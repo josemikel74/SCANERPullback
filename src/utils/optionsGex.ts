@@ -570,7 +570,13 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 UNDERLYING = "${underlying}"
-CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/${cboeSymbol}.json"
+CBOE_URL = "https://cdn-api.cboe.com/api/global/delayed_quotes/options/${cboeSymbol}.json"
+CBOE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Origin": "https://www.cboe.com",
+    "Referer": "https://www.cboe.com/",
+}
 MULTIPLIER = 100
 RISK_FREE_RATE = 0.0425
 DIVIDEND_YIELD = 0.013
@@ -584,7 +590,7 @@ def bs_gamma(S: float, K: float, T: float, sigma: float) -> float:
     return (math.exp(-DIVIDEND_YIELD * t) * phi) / (S * sigma * math.sqrt(t))
 
 def fetch_cboe_chain():
-    resp = requests.get(CBOE_URL, timeout=15)
+    resp = requests.get(CBOE_URL, headers=CBOE_HEADERS, timeout=18)
     resp.raise_for_status()
     payload = resp.json()["data"]
     spot = float(payload["current_price"])
@@ -592,9 +598,10 @@ def fetch_cboe_chain():
     rows = []
     today = datetime.now(timezone.utc).date()
     pattern = re.compile(r"([A-Z0-9^]+?)(\\d{6})([CP])(\\d{8})$")
+    allowed = {"SPX", "SPXW", "SPXO"} if UNDERLYING == "SPX" else {"SPY"}
     for item in payload.get("options", []):
         m = pattern.search(item.get("option", ""))
-        if not m:
+        if not m or m.group(1) not in allowed:
             continue
         exp_dt = datetime.strptime(m.group(2), "%y%m%d").date()
         opt_type = "call" if m.group(3) == "C" else "put"
@@ -623,18 +630,24 @@ def fetch_cboe_chain():
     return spot, ts, pd.DataFrame(rows)
 
 def main():
+    used_symbol = UNDERLYING
     try:
         spot, ts, df = fetch_cboe_chain()
         source = "Cboe Delayed Quotes (~15 min retraso, OI cierre anterior)"
     except Exception as exc:
         import yfinance as yf
         tkr = yf.Ticker("${yfSymbol}")
+        exps = list(getattr(tkr, "options", []) or [])
+        if not exps and UNDERLYING == "SPX":
+            used_symbol = "SPY"
+            tkr = yf.Ticker("SPY")
+            exps = list(getattr(tkr, "options", []) or [])
         spot = float(tkr.fast_info["last_price"])
         ts = datetime.now(timezone.utc).isoformat()
-        source = f"yfinance fallback (Cboe no disponible: {exc})"
+        source = f"yfinance ({used_symbol}, respaldo tras: {exc})"
         rows = []
         today = datetime.now(timezone.utc).date()
-        for exp in tkr.options[:8]:
+        for exp in exps[:8]:
             dte = max(0, (datetime.strptime(exp, "%Y-%m-%d").date() - today).days)
             chain = tkr.option_chain(exp)
             for opt_type, sub in [("call", chain.calls), ("put", chain.puts)]:

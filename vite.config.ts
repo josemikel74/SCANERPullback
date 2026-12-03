@@ -25,9 +25,15 @@ export default defineConfig(() => {
           rewrite: (p) => p.replace(/^\/yf-proxy/, ''),
         },
         '/cboe-proxy': {
-          target: 'https://cdn.cboe.com',
+          target: 'https://cdn-api.cboe.com',
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/cboe-proxy/, ''),
+          configure: (proxy) => {
+            proxy.on('proxyReq', (proxyReq) => {
+              proxyReq.setHeader('origin', 'https://www.cboe.com');
+              proxyReq.setHeader('referer', 'https://www.cboe.com/');
+            });
+          },
         },
       },
     },

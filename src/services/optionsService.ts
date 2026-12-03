@@ -6,10 +6,15 @@ import type {
 import { classifyExpiryBucket } from '../utils/optionsGex';
 import { PUBLIC_CORS_PROXIES, fetchYahooCandles, type CorsProxyProvider } from './yahooService';
 
-const CBOE_OPTIONS_BASE = 'https://cdn.cboe.com/api/global/delayed_quotes/options';
+const CBOE_OPTIONS_BASE = 'https://cdn-api.cboe.com/api/global/delayed_quotes/options';
 const YAHOO_OPTIONS_BASE = 'https://query1.finance.yahoo.com/v7/finance/options';
-const OPTIONS_TIMEOUT_MS = 14000;
+const OPTIONS_TIMEOUT_MS = 16000;
 const MAX_YAHOO_EXPIRATIONS = 8;
+
+const STANDARD_OCC_ROOTS: Record<OptionsUnderlying, Set<string>> = {
+  SPX: new Set(['SPX', 'SPXW', 'SPXO']),
+  SPY: new Set(['SPY']),
+};
 
 const OCC_SYMBOL_REGEX = /^([A-Z0-9^._-]+?)(\d{6})([CP])(\d{8})$/;
 
@@ -89,6 +94,7 @@ function computeDteDays(expirationIsoDate: string, refIsoTimestamp: string): num
 }
 
 function parseOccSymbol(symbol: string): {
+  root: string;
   expiration: string;
   optionType: 'call' | 'put';
   strike: number;
@@ -96,6 +102,7 @@ function parseOccSymbol(symbol: string): {
   const clean = symbol.trim().toUpperCase();
   const match = OCC_SYMBOL_REGEX.exec(clean);
   if (!match) return null;
+  const root = match[1];
   const yymmdd = match[2];
   const cp = match[3];
   const strikeRaw = Number.parseInt(match[4], 10);
@@ -106,6 +113,7 @@ function parseOccSymbol(symbol: string): {
   const dd = yymmdd.slice(4, 6);
   const year = 2000 + yy;
   return {
+    root,
     expiration: `${year}-${mm}-${dd}`,
     optionType: cp === 'C' ? 'call' : 'put',
     strike: strikeRaw / 1000,
@@ -270,9 +278,10 @@ function parseCboeChain(
   let missingOiCount = 0;
   let missingGreeksCount = 0;
 
+  const allowedRoots = STANDARD_OCC_ROOTS[underlying];
   for (const item of rawOptions) {
     const occ = item.option ? parseOccSymbol(item.option) : null;
-    if (!occ) {
+    if (!occ || !allowedRoots.has(occ.root)) {
       omittedInvalid += 1;
       continue;
     }
@@ -569,7 +578,7 @@ export async function fetchPublicOptionsChain(
   let cboeErrorMessage = '';
   try {
     const cboeAttempt = await fetchJsonWithCorsCascade<RawCboePayload>(cboeUrl, {
-      devProxyPrefix: { origin: 'https://cdn.cboe.com', prefix: '/cboe-proxy' },
+      devProxyPrefix: { origin: 'https://cdn-api.cboe.com', prefix: '/cboe-proxy' },
       signal,
       validate: isValidCboePayload,
     });
