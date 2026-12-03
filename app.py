@@ -57,6 +57,19 @@ from streamlit_core.tickers_data import (
 )
 from streamlit_core.yahoo_service import fetch_market_batch
 
+import streamlit_core.options_gex as _options_gex_mod
+import streamlit_core.options_service as _options_service_mod
+
+if "compute_options_gex_analysis" not in dir(_options_gex_mod):
+    _options_gex_mod = importlib.reload(_options_gex_mod)
+if "fetch_public_options_chain" not in dir(_options_service_mod):
+    _options_service_mod = importlib.reload(_options_service_mod)
+
+compute_options_gex_analysis = _options_gex_mod.compute_options_gex_analysis
+format_gex_currency = _options_gex_mod.format_gex_currency
+build_reproducible_gex_python_script = _options_gex_mod.build_reproducible_gex_python_script
+fetch_public_options_chain = _options_service_mod.fetch_public_options_chain
+
 CACHE_TTL_SECONDS = 300  # 5 minutos
 DEFAULT_WATCHLIST = ["ITX.MC", "SAN.MC", "IBE.MC", "SAP.DE", "SIE.DE", "AAPL", "MSFT", "NVDA"]
 
@@ -477,6 +490,8 @@ def get_strategy_mode(label: str) -> str:
         return "PULLBACK_MACD"
     if label.startswith("Modo D"):
         return "STATISTICAL_AGENT"
+    if label.startswith("Modo F"):
+        return "OPTIONS_GEX"
     return "MACD_PROBABILITY"
 
 
@@ -776,6 +791,340 @@ def render_ohlc_chart(
         st.line_chart(chart_df)
 
 
+def render_options_gex_panel() -> None:
+    """Renderiza el flujo completo de 4 bloques del Modo F: Agente de Opciones (GEX SPX/SPY)."""
+    if "options_chain_cache" not in st.session_state:
+        st.session_state.options_chain_cache = {}
+    if "options_last_error" not in st.session_state:
+        st.session_state.options_last_error = None
+
+    with st.container(border=True):
+        st.markdown("#### Modo F · Agente Cuantitativo de Opciones y Gamma Exposure (GEX)")
+        st.caption(
+            "Posicionamiento estimado de dealers (market makers) en el índice S&P 500 (**SPX** o su proxy líquido **SPY**) "
+            "mediante fuentes públicas gratuitas (Cboe Delayed Quotes API con respaldo yfinance)."
+        )
+
+        oc1, oc2, oc3, oc4, oc5 = st.columns([1.0, 1.3, 1.5, 0.9, 1.1])
+        with oc1:
+            underlying = st.selectbox(
+                "Subyacente",
+                options=["SPX", "SPY"],
+                format_func=lambda x: "SPX (Índice)" if x == "SPX" else "SPY (ETF Proxy)",
+                key="options_underlying_select",
+            )
+        with oc2:
+            expiry_filter = st.selectbox(
+                "Vencimientos",
+                options=["ALL", "0DTE", "WEEKLY", "MONTHLY"],
+                format_func=lambda x: {
+                    "ALL": "Todos los vencimientos",
+                    "0DTE": "Solo 0DTE (≤1 día)",
+                    "WEEKLY": "Semanales (2–7 DTE)",
+                    "MONTHLY": "Mensuales / Trim. (>7 DTE)",
+                }[x],
+                key="options_expiry_select",
+            )
+        with oc3:
+            convention = st.selectbox(
+                "Convención Dealer",
+                options=["STANDARD_LONG_CALL_SHORT_PUT", "SHORT_CALL_LONG_PUT"],
+                format_func=lambda x: (
+                    "Estándar: Long Call (+) / Short Put (-)"
+                    if x == "STANDARD_LONG_CALL_SHORT_PUT"
+                    else "Inversa: Short Call (-) / Long Put (+)"
+                ),
+                key="options_convention_select",
+            )
+        with oc4:
+            strike_window = st.selectbox(
+                "Rango ±Spot",
+                options=[5.0, 8.0, 12.0],
+                index=1,
+                format_func=lambda x: f"±{int(x)}%",
+                key="options_window_select",
+            )
+        with oc5:
+            st.write("")
+            fetch_clicked = st.button(
+                f"Actualizar {underlying}",
+                type="primary",
+                use_container_width=True,
+                key="options_fetch_btn",
+            )
+
+    cached_entry = st.session_state.options_chain_cache.get(underlying)
+    is_cache_fresh = (
+        cached_entry is not None
+        and (time.time() * 1000.0 - float(cached_entry.get("fetched_at_ms", 0))) < CACHE_TTL_SECONDS * 1000.0
+    )
+
+    if fetch_clicked or (not is_cache_fresh and st.session_state.options_last_error is None):
+        with st.spinner(f"Consultando cadena pública gratuita de {underlying} (Cboe / yfinance)..."):
+            try:
+                dataset = fetch_public_options_chain(underlying)
+                st.session_state.options_chain_cache[underlying] = dataset
+                st.session_state.options_last_error = None
+                cached_entry = dataset
+            except Exception as exc:
+                st.session_state.options_last_error = str(exc)
+
+    if st.session_state.options_last_error and not cached_entry:
+        st.error(
+            f"No se pudo descargar la cadena pública real de {underlying}: "
+            f"{st.session_state.options_last_error}. "
+            "No se inventan valores sintéticos de OI ni griegas."
+        )
+    elif cached_entry is not None:
+        analysis = compute_options_gex_analysis(
+            cached_entry["contracts"],
+            float(cached_entry["spot_price"]),
+            underlying,
+            expiry_filter=expiry_filter,
+            convention=convention,
+            strike_window_pct=float(strike_window),
+        )
+        summary = analysis.summary
+
+        # 1. RESUMEN EJECUTIVO Y RÉGIMEN DE GAMMA
+        st.markdown("##### 1. Resumen Ejecutivo y Régimen de Gamma")
+        regime_label = (
+            "Gamma Neto Positivo (Amortiguación / Mean Reversion)"
+            if summary.gamma_regime == "POSITIVE"
+            else (
+                "Gamma Neto Negativo (Mayor Volatilidad / Tendencia)"
+                if summary.gamma_regime == "NEGATIVE"
+                else "Gamma Neto Neutral"
+            )
+        )
+        st.caption(
+            f"Subyacente: **{cached_entry['underlying']}** · "
+            f"Marca de tiempo: **{cached_entry['data_timestamp_iso']}** · "
+            f"Fuente: **{cached_entry['source_label']}** · "
+            f"Régimen: **{regime_label}**"
+        )
+
+        ratio_note = ""
+        if cached_entry.get("spx_spy_ratio") and cached_entry.get("counterpart_spot"):
+            ratio_note = (
+                f" | Conversión observada SPX/SPY = `{cached_entry['spx_spy_ratio']:.4f}×` "
+                f"({cached_entry['counterpart_ticker']}: `{cached_entry['counterpart_spot']:.2f}`)"
+            )
+        st.warning(
+            f"**Frescura / Latencia:** {cached_entry['latency_notice']} "
+            f"{cached_entry['gamma_source_note']}{ratio_note}"
+        )
+
+        om1, om2, om3, om4, om5, om6 = st.columns(6)
+        om1.metric(f"Spot {summary.underlying}", f"${summary.spotPrice if hasattr(summary, 'spotPrice') else summary.spot_price:,.2f}")
+        om2.metric("GEX Neto Total (1%)", format_gex_currency(summary.net_gex_total))
+        om3.metric(
+            "Gamma Flip",
+            f"${summary.gamma_flip:,.1f}" if summary.gamma_flip is not None else "Fuera ±15%",
+        )
+        om4.metric(
+            "Call Wall",
+            f"${summary.call_wall:,.0f}" if summary.call_wall is not None else "—",
+        )
+        om5.metric(
+            "Put Wall",
+            f"${summary.put_wall:,.0f}" if summary.put_wall is not None else "—",
+        )
+        om6.metric(
+            "Peso 0DTE vs Mens.",
+            f"{summary.dte0_share_pct:.1f}% / {summary.monthly_share_pct:.1f}%",
+        )
+
+        if summary.omitted_contracts_count > 0 or cached_entry.get("missing_details"):
+            with st.expander(
+                f"Auditoría de datos gratuitos: {summary.valid_contracts_used} contratos usados · "
+                f"{summary.omitted_contracts_count} omitidos sin inventar valores"
+            ):
+                st.write(
+                    f"- Gamma directa: `{summary.contracts_with_direct_gamma}` contratos · "
+                    f"Gamma Black-Scholes desde IV: `{summary.contracts_with_bs_gamma}` contratos."
+                )
+                for msg in cached_entry.get("missing_details", []):
+                    st.write(f"- {msg}")
+
+        # 2. TABLA DE DATOS
+        st.markdown(f"##### 2. Tabla de Datos · Strikes alrededor del Spot (±{int(strike_window)}%)")
+        table_records = []
+        for r in analysis.visible_strikes:
+            flags = []
+            if r.is_closest_to_spot:
+                flags.append("Spot")
+            if r.is_closest_to_flip:
+                flags.append("Flip")
+            if r.is_call_wall:
+                flags.append("Call Wall")
+            if r.is_put_wall:
+                flags.append("Put Wall")
+            table_records.append(
+                {
+                    "Nivel": " · ".join(flags) if flags else "—",
+                    "Strike": round(r.strike, 2),
+                    "Dist. Spot %": round(r.distance_from_spot_pct, 2),
+                    "GEX Call ($)": round(r.call_gex_signed, 0),
+                    "GEX Put ($)": round(r.put_gex_signed, 0),
+                    "GEX Neto ($)": round(r.net_gex, 0),
+                    "OI Call": r.call_oi,
+                    "OI Put": r.put_oi,
+                    "Volumen": r.call_volume + r.put_volume,
+                }
+            )
+        if table_records:
+            st.dataframe(
+                pd.DataFrame(table_records),
+                use_container_width=True,
+                hide_index=True,
+                height=340,
+            )
+        else:
+            st.info("Sin strikes válidos dentro de la ventana seleccionada.")
+
+        # 3. GRÁFICO DEL GAMMA DEL MERCADO
+        st.markdown("##### 3. Gráfico del Gamma del Mercado (GEX por Strike)")
+        chart_mode = st.radio(
+            "Visualización GEX",
+            options=["GEX Neto", "Calls vs Puts"],
+            horizontal=True,
+            key="options_chart_mode_radio",
+        )
+        if analysis.visible_strikes and go is not None:
+            strikes_y = [r.strike for r in analysis.visible_strikes]
+            fig = go.Figure()
+            if chart_mode == "GEX Neto":
+                net_vals = [r.net_gex / 1e6 for r in analysis.visible_strikes]
+                colors = ["#059669" if v >= 0 else "#DC2626" for v in net_vals]
+                fig.add_trace(
+                    go.Bar(
+                        y=strikes_y,
+                        x=net_vals,
+                        orientation="h",
+                        marker_color=colors,
+                        name="GEX Neto ($M)",
+                    )
+                )
+            else:
+                fig.add_trace(
+                    go.Bar(
+                        y=strikes_y,
+                        x=[r.call_gex_signed / 1e6 for r in analysis.visible_strikes],
+                        orientation="h",
+                        marker_color="#059669",
+                        name="Call GEX ($M)",
+                    )
+                )
+                fig.add_trace(
+                    go.Bar(
+                        y=strikes_y,
+                        x=[r.put_gex_signed / 1e6 for r in analysis.visible_strikes],
+                        orientation="h",
+                        marker_color="#DC2626",
+                        name="Put GEX ($M)",
+                    )
+                )
+                fig.update_layout(barmode="overlay")
+
+            fig.add_hline(
+                y=summary.spot_price,
+                line_dash="dash",
+                line_color="#0F172A",
+                annotation_text=f"Spot {summary.spot_price:.2f}",
+                annotation_position="top right",
+            )
+            if summary.gamma_flip is not None:
+                fig.add_hline(
+                    y=summary.gamma_flip,
+                    line_dash="dot",
+                    line_color="#4338CA",
+                    annotation_text=f"Gamma Flip {summary.gamma_flip:.1f}",
+                    annotation_position="bottom right",
+                )
+            if summary.call_wall is not None:
+                fig.add_hline(
+                    y=summary.call_wall,
+                    line_dash="dot",
+                    line_color="#059669",
+                    annotation_text=f"Call Wall {summary.call_wall:.0f}",
+                    annotation_position="top left",
+                )
+            if summary.put_wall is not None:
+                fig.add_hline(
+                    y=summary.put_wall,
+                    line_dash="dot",
+                    line_color="#DC2626",
+                    annotation_text=f"Put Wall {summary.put_wall:.0f}",
+                    annotation_position="bottom left",
+                )
+
+            fig.update_layout(
+                height=520,
+                template="plotly_white",
+                xaxis_title="GEX ($ Millones por 1% Spot)",
+                yaxis_title="Strike",
+                margin=dict(l=16, r=24, t=24, b=16),
+            )
+            st.plotly_chart(fig, use_container_width=True, key="options_gex_plotly")
+        elif analysis.visible_strikes:
+            st.bar_chart(
+                pd.DataFrame(
+                    {
+                        "Strike": [r.strike for r in analysis.visible_strikes],
+                        "GEX Neto ($M)": [r.net_gex / 1e6 for r in analysis.visible_strikes],
+                    }
+                ).set_index("Strike")
+            )
+
+        # 4. LECTURA OPERATIVA Y RIESGOS
+        st.markdown("##### 4. Lectura Operativa y Riesgos")
+        rcol1, rcol2, rcol3 = st.columns(3)
+        with rcol1:
+            st.markdown("**Hecho / Dato Observado**")
+            st.write(
+                f"Contratos válidos: `{summary.valid_contracts_used}` ({summary.underlying}). "
+                f"Spot: `${summary.spot_price:,.2f}` | Call Wall: `{summary.call_wall}` | Put Wall: `{summary.put_wall}`. "
+                f"Peso 0DTE: `{summary.dte0_share_pct:.1f}%` frente a `{summary.monthly_share_pct:.1f}%` (>7 DTE)."
+            )
+        with rcol2:
+            st.markdown("**Supuesto de Cálculo**")
+            conv_txt = (
+                "Dealers netos largos en Calls (+) y cortos en Puts (-)"
+                if convention == "STANDARD_LONG_CALL_SHORT_PUT"
+                else "Dealers netos cortos en Calls (-) y largos en Puts (+)"
+            )
+            st.write(
+                f"Fórmula `GEX_K = Γ_K × OI_K × 100 × S² × 0.01` bajo convención: *{conv_txt}*. "
+                "El Open Interest proviene del cierre anterior (EOD) sin visibilidad directa del agresor de cada orden."
+            )
+        with rcol3:
+            st.markdown("**Interpretación Operativa y Riesgos**")
+            interp = (
+                "Gamma neto positivo suele amortiguar oscilaciones mediante flujos contrarios de cobertura entre Put Wall y Call Wall."
+                if summary.gamma_regime == "POSITIVE"
+                else (
+                    "Gamma neto negativo tiende a amplificar movimientos direccionales y volatilidad realizada si persisten rupturas."
+                    if summary.gamma_regime == "NEGATIVE"
+                    else "Gamma neto equilibrado hasta ruptura clara del Gamma Flip o de los muros."
+                )
+            )
+            st.write(
+                f"{interp} **Aviso:** el posicionamiento inferido por Open Interest es una estimación teórica y no una señal financiera garantizada."
+            )
+
+    script_code = build_reproducible_gex_python_script(underlying)
+    with st.expander(f"Script Python autocontenido y reproducible ({underlying})"):
+        st.download_button(
+            label=f"Descargar generar_gex_{underlying.lower()}.py",
+            data=script_code,
+            file_name=f"generar_gex_{underlying.lower()}.py",
+            mime="text/x-python",
+            key="download_gex_py_btn",
+        )
+        st.code(script_code, language="python")
+
+
 def main() -> None:
     init_session_state()
 
@@ -825,6 +1174,7 @@ def main() -> None:
                     "Modo C: Pullback + Cruce MACD",
                     "Modo D: Agente Estadístico",
                     "Modo E: Probabilidad MACD",
+                    "Modo F: Agente de Opciones",
                 ],
                 horizontal=True,
                 key="selected_strategy",
@@ -1476,7 +1826,14 @@ def main() -> None:
             progress_bar.empty()
             status_placeholder.empty()
 
-        cache_entry = get_valid_cache_entry(market_id, timeframe)
+        if strategy_mode == "OPTIONS_GEX":
+            render_options_gex_panel()
+
+        cache_entry = (
+            None
+            if strategy_mode == "OPTIONS_GEX"
+            else get_valid_cache_entry(market_id, timeframe)
+        )
         is_global_platform_mode = (
             strategy_mode in ("STATISTICAL_AGENT", "MACD_PROBABILITY")
             and stat_global_scope
@@ -1488,7 +1845,9 @@ def main() -> None:
         )
 
         if not cache_entry and not platform_merged_map:
-            if strategy_mode == "STATISTICAL_AGENT":
+            if strategy_mode == "OPTIONS_GEX":
+                pass
+            elif strategy_mode == "STATISTICAL_AGENT":
                 st.info(
                     f"Agente Estadístico listo en temporalidad **{timeframe}**. Pulsa "
                     f"**Monitorizar Todas ({len(ALL_MASTER_TICKERS)})** arriba o **Iniciar Escaneo** "
@@ -2181,6 +2540,9 @@ def main() -> None:
             - **Modo E — Probabilidad MACD (%) (Punto 1 + Punto 2)**: Construye la distribución condicional de retornos de cruces
               **MACD (12, 26, 9)** por debajo de cero y divergencias alcistas (media, mediana, cuantiles Q25/Q75 y Profit Factor) y
               calcula la probabilidad empírica (%) de que el precio suba a `+3`, `+5` y `+10` velas sobre las 580 acciones.
+            - **Modo F — Agente de Opciones (GEX SPX/SPY)**: Calcula el perfil de Exposición a Gamma (`GEX_K = Γ_K × OI_K × 100 × S² × 0.01`)
+              sobre cadenas reales públicas (Cboe Delayed Quotes API / respaldo `yfinance`), identificando **Gamma Flip**, **Call Wall**,
+              **Put Wall** y peso **0DTE** vs vencimientos mensuales, junto con script Python autocontenido reproducible.
             - **Visor Interactivo Watchlist**: Permite seleccionar cualquier acción de tu lista de seguimiento para visualizar
               su gráfico OHLC en tiempo real con SMA 50/200, MACD (12, 26, 9), RSI (14) y ATR (14).
             - **Filtros Técnicos Avanzados**: Golden Cross (`SMA 50 > SMA 200`), Cruce MACD al alza, RSI(14) de Wilder,

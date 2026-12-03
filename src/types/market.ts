@@ -12,7 +12,8 @@ export type StrategyMode =
   | 'BOUNCE'
   | 'PULLBACK_MACD'
   | 'STATISTICAL_AGENT'
-  | 'MACD_PROBABILITY';
+  | 'MACD_PROBABILITY'
+  | 'OPTIONS_GEX';
 
 export type StatModelOption = 'COMPOSITE' | 'EMPIRICAL' | 'ZSCORE' | 'WILSON_95';
 
@@ -304,3 +305,112 @@ export interface SmaEvaluationOutput {
   statisticalBounce: StatisticalBounceAnalysis;
   macdProbability: MacdProbabilityAnalysis;
 }
+
+export type OptionsUnderlying = 'SPX' | 'SPY';
+
+export type OptionsExpiryFilter = 'ALL' | '0DTE' | 'WEEKLY' | 'MONTHLY';
+
+export type OptionsExpiryBucket = '0DTE' | 'WEEKLY' | 'MONTHLY';
+
+export type DealerConvention =
+  | 'STANDARD_LONG_CALL_SHORT_PUT'
+  | 'SHORT_CALL_LONG_PUT';
+
+export interface OptionContractQuote {
+  symbol: string;
+  underlying: OptionsUnderlying;
+  expiration: string; // YYYY-MM-DD
+  dteDays: number;
+  bucket: OptionsExpiryBucket;
+  optionType: 'call' | 'put';
+  strike: number;
+  openInterest: number | null;
+  volume: number | null;
+  impliedVolatility: number | null; // decimal e.g. 0.185
+  gamma: number | null;
+  delta: number | null;
+  bid: number | null;
+  ask: number | null;
+  lastPrice: number | null;
+}
+
+export interface OptionsChainDataset {
+  underlying: OptionsUnderlying;
+  sourceName: 'CBOE_DELAYED' | 'YAHOO_FINANCE';
+  sourceLabel: string;
+  spotPrice: number;
+  counterpartTicker: 'SPY' | '^GSPC';
+  counterpartSpot: number | null;
+  spxSpyRatio: number | null;
+  dataTimestampIso: string;
+  fetchedAtMs: number;
+  latencyNotice: string;
+  gammaSourceNote: string;
+  contracts: OptionContractQuote[];
+  expirationsAvailable: string[];
+  rawContractsCount: number;
+  omittedInvalidContracts: number;
+  missingDetails: string[];
+  proxyUsed: string;
+}
+
+export interface OptionsStrikeGexRow {
+  strike: number;
+  callGex: number; // siempre >= 0 en magnitud financiera
+  putGexAbs: number; // magnitud positiva >= 0
+  callGexSigned: number; // según convención de dealer
+  putGexSigned: number; // según convención de dealer
+  netGex: number; // callGexSigned + putGexSigned
+  callOi: number;
+  putOi: number;
+  totalOi: number;
+  callVolume: number;
+  putVolume: number;
+  callIvAvg: number | null;
+  putIvAvg: number | null;
+  distanceFromSpotPct: number;
+  isCallWall: boolean;
+  isPutWall: boolean;
+  isClosestToSpot: boolean;
+  isClosestToFlip: boolean;
+}
+
+export interface OptionsGexSummary {
+  underlying: OptionsUnderlying;
+  expiryFilter: OptionsExpiryFilter;
+  convention: DealerConvention;
+  spotPrice: number;
+  netGexTotal: number;
+  callGexTotal: number;
+  putGexAbsTotal: number;
+  gammaRegime: 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL';
+  gammaFlip: number | null;
+  gammaFlipMethod: 'BS_REVALUATION' | 'CUMULATIVE_STRIKE' | 'NONE_IN_RANGE';
+  callWall: number | null;
+  callWallGex: number;
+  putWall: number | null;
+  putWallGexAbs: number;
+  dte0GrossGex: number;
+  weeklyGrossGex: number;
+  monthlyGrossGex: number;
+  dte0SharePct: number;
+  weeklySharePct: number;
+  monthlySharePct: number;
+  validContractsUsed: number;
+  omittedContractsCount: number;
+  omittedReasonCounts: {
+    zeroOrMissingOi: number;
+    missingGammaAndIv: number;
+    invalidStrikeOrPrice: number;
+  };
+  contractsWithDirectGamma: number;
+  contractsWithBsGamma: number;
+  activeExpirationsCount: number;
+}
+
+export interface OptionsGexAnalysis {
+  summary: OptionsGexSummary;
+  allStrikes: OptionsStrikeGexRow[];
+  visibleStrikes: OptionsStrikeGexRow[];
+}
+

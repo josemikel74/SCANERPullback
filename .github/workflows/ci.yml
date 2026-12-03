@@ -45,7 +45,7 @@ jobs:
           python-version: '3.10'
 
       - name: Compilar módulos Python (py_compile)
-        run: python -m py_compile app.py streamlit_core/__init__.py streamlit_core/tickers_data.py streamlit_core/yahoo_service.py streamlit_core/indicators.py
+        run: python -m py_compile app.py streamlit_core/__init__.py streamlit_core/tickers_data.py streamlit_core/yahoo_service.py streamlit_core/indicators.py streamlit_core/options_gex.py streamlit_core/options_service.py
 
       - name: Validar Fuente Única de Verdad (data/tickers.json) y motor matemático
         run: |
@@ -53,6 +53,7 @@ jobs:
           from streamlit_core.tickers_data import IBEX_35_TICKERS, DAX_40_TICKERS, SP500_TICKERS, EUROPE_TICKERS
           from streamlit_core.indicators import evaluate_pullback_signals
           from streamlit_core.yahoo_service import aggregate_hourly_to_4h
+          from streamlit_core.options_gex import compute_options_gex_analysis
 
           assert len(IBEX_35_TICKERS) == 35
           assert len(DAX_40_TICKERS) == 40
@@ -91,5 +92,20 @@ jobs:
           assert 0.0 <= res.macd_probability.horizon_5.divergence_dist.bayesian_prob_pct <= 100.0
           assert 0.0 <= res.macd_probability.horizon_5.joint_dist.bayesian_prob_pct <= 100.0
           assert len(aggregate_hourly_to_4h(candles[:8])) == 2
-          print("CI Python checks OK: 580 tickers, SMA/RSI/MACD/ATR/GoldenCross/ModoC/ModoD/ModoE/4h verified.")
+
+          # Validación Modo F (GEX SPX/SPY) sin llamadas de red
+          sample_contracts = [
+              {"symbol": "SPXW_P5800", "underlying": "SPX", "expiration": "2026-12-02", "dte_days": 0, "bucket": "0DTE", "option_type": "put", "strike": 5800.0, "open_interest": 12000, "volume": 3500, "implied_volatility": 0.19, "gamma": None},
+              {"symbol": "SPXW_C6100", "underlying": "SPX", "expiration": "2026-12-02", "dte_days": 0, "bucket": "0DTE", "option_type": "call", "strike": 6100.0, "open_interest": 14000, "volume": 4200, "implied_volatility": 0.15, "gamma": None},
+              {"symbol": "SPX_C6050", "underlying": "SPX", "expiration": "2026-12-18", "dte_days": 16, "bucket": "MONTHLY", "option_type": "call", "strike": 6050.0, "open_interest": 22000, "volume": 1900, "implied_volatility": 0.14, "gamma": 0.0021},
+              {"symbol": "SPX_P5900", "underlying": "SPX", "expiration": "2026-12-18", "dte_days": 16, "bucket": "MONTHLY", "option_type": "put", "strike": 5900.0, "open_interest": 18000, "volume": 1500, "implied_volatility": 0.17, "gamma": 0.0019},
+              {"symbol": "SPX_MISSING_OI", "underlying": "SPX", "expiration": "2026-12-18", "dte_days": 16, "bucket": "MONTHLY", "option_type": "call", "strike": 6200.0, "open_interest": 0, "volume": 10, "implied_volatility": 0.14, "gamma": 0.001},
+          ]
+          gex_res = compute_options_gex_analysis(sample_contracts, 5980.0, "SPX")
+          assert gex_res.summary.valid_contracts_used == 4
+          assert gex_res.summary.omitted_contracts_count == 1
+          assert gex_res.summary.call_wall == 6050.0
+          assert gex_res.summary.put_wall == 5900.0
+          assert abs((gex_res.summary.dte0_share_pct + gex_res.summary.weekly_share_pct + gex_res.summary.monthly_share_pct) - 100.0) < 1e-6
+          print("CI Python checks OK: 580 tickers, SMA/RSI/MACD/ATR/GoldenCross/ModoC/ModoD/ModoE/ModoF/4h verified.")
           EOF

@@ -24,6 +24,11 @@ export default defineConfig(() => {
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/yf-proxy/, ''),
         },
+        '/cboe-proxy': {
+          target: 'https://cdn.cboe.com',
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/cboe-proxy/, ''),
+        },
       },
     },
   };

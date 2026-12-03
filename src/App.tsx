@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MacdProbabilityPanel } from './components/MacdProbabilityPanel';
 import { MethodologyView } from './components/MethodologyView';
 import { OmittedTickersPanel } from './components/OmittedTickersPanel';
+import { OptionsAgentPanel } from './components/OptionsAgentPanel';
 import { ResultsTable } from './components/ResultsTable';
 import { ScannerControls } from './components/ScannerControls';
 import { StatisticalAgentPanel } from './components/StatisticalAgentPanel';
@@ -29,6 +30,7 @@ import {
   getCachedResponsesForTickers,
   setCachedMarketEntry,
 } from './services/marketCache';
+import { fetchPublicOptionsChain } from './services/optionsService';
 import {
   deduplicateTickers,
   loadWatchlistTickers,
@@ -38,6 +40,7 @@ import {
 import { fetchMarketBatch, fetchYahooCandles } from './services/yahooService';
 import type {
   ActiveViewTab,
+  DealerConvention,
   MacdConditionFilter,
   MacdProbMetricOption,
   MarketId,
@@ -45,6 +48,9 @@ import type {
   MinVolumeFilter,
   NetworkIncident,
   OmittedTickerItem,
+  OptionsChainDataset,
+  OptionsExpiryFilter,
+  OptionsUnderlying,
   RsiFilterMode,
   ScanStatus,
   SmaFilter,
@@ -348,6 +354,23 @@ export default function App() {
     useState<MacdConditionFilter>('ALL');
   const [macdMinProb, setMacdMinProb] = useState<number>(55);
 
+  // Opciones exclusivas de Modo F (Agente de Opciones GEX SPX/SPY)
+  const [optionsUnderlying, setOptionsUnderlying] =
+    useState<OptionsUnderlying>('SPX');
+  const [optionsExpiryFilter, setOptionsExpiryFilter] =
+    useState<OptionsExpiryFilter>('ALL');
+  const [optionsConvention, setOptionsConvention] = useState<DealerConvention>(
+    'STANDARD_LONG_CALL_SHORT_PUT'
+  );
+  const [optionsStrikeWindowPct, setOptionsStrikeWindowPct] = useState<
+    5 | 8 | 12
+  >(8);
+  const [optionsCache, setOptionsCache] = useState<
+    Partial<Record<OptionsUnderlying, OptionsChainDataset>>
+  >({});
+  const [isOptionsLoading, setIsOptionsLoading] = useState<boolean>(false);
+  const [optionsError, setOptionsError] = useState<string | null>(null);
+
   // Estado de ejecución en tiempo real y caché en memoria
   const [scanStatus, setScanStatus] = useState<ScanStatus>('IDLE');
   const [rawResponses, setRawResponses] = useState<YahooChartResponse[]>([]);
@@ -359,6 +382,7 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const watchlistAbortRef = useRef<AbortController | null>(null);
+  const optionsAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   const watchlistSet = useMemo(
@@ -380,15 +404,86 @@ export default function App() {
     }
   }, []);
 
+  const abortOptionsFetch = useCallback(() => {
+    if (optionsAbortRef.current) {
+      optionsAbortRef.current.abort();
+      optionsAbortRef.current = null;
+    }
+  }, []);
+
+  const handleFetchOptionsChain = useCallback(
+    async (targetUnderlying: OptionsUnderlying, forceRefresh = false) => {
+      const cached = optionsCache[targetUnderlying];
+      if (!forceRefresh && cached && Date.now() - cached.fetchedAtMs < 300_000) {
+        setOptionsError(null);
+        return;
+      }
+
+      abortOptionsFetch();
+      const controller = new AbortController();
+      optionsAbortRef.current = controller;
+
+      setIsOptionsLoading(true);
+      setOptionsError(null);
+
+      try {
+        const dataset = await fetchPublicOptionsChain(
+          targetUnderlying,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        setOptionsCache((prev) => ({
+          ...prev,
+          [targetUnderlying]: dataset,
+        }));
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
+        setOptionsError(
+          err instanceof Error
+            ? err.message
+            : 'Error consultando la cadena pública de opciones'
+        );
+      } finally {
+        if (optionsAbortRef.current === controller) {
+          optionsAbortRef.current = null;
+          setIsOptionsLoading(false);
+        }
+      }
+    },
+    [optionsCache, abortOptionsFetch]
+  );
+
   useEffect(() => {
     return () => {
       abortActiveScan();
       abortWatchlistFetch();
+      abortOptionsFetch();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
     };
-  }, [abortActiveScan, abortWatchlistFetch]);
+  }, [abortActiveScan, abortWatchlistFetch, abortOptionsFetch]);
+
+  useEffect(() => {
+    if (strategy === 'OPTIONS_GEX') {
+      const cached = optionsCache[optionsUnderlying];
+      if (!cached && !isOptionsLoading && !optionsError) {
+        void handleFetchOptionsChain(optionsUnderlying, false);
+      }
+    }
+  }, [
+    strategy,
+    optionsUnderlying,
+    optionsCache,
+    isOptionsLoading,
+    optionsError,
+    handleFetchOptionsChain,
+  ]);
 
   useEffect(() => {
     if (watchlistTickers.length === 0) {
@@ -1397,7 +1492,11 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         onExportCsv={handleExportCsv}
-        exportDisabled={activeTab !== 'SCANNER' || filteredAndSortedRows.length === 0}
+        exportDisabled={
+          activeTab !== 'SCANNER' ||
+          strategy === 'OPTIONS_GEX' ||
+          filteredAndSortedRows.length === 0
+        }
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
@@ -1407,32 +1506,37 @@ export default function App() {
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
               <div className="space-y-1">
                 <h1 className="text-2xl font-bold tracking-tight text-[#0F172A] text-balance">
-                  Escáner de Pullbacks a SMA 50 y SMA 200
+                  {strategy === 'OPTIONS_GEX'
+                    ? 'Agente de Opciones · Exposición a Gamma (GEX) en SPX y SPY'
+                    : 'Escáner de Pullbacks a SMA 50 y SMA 200'}
                 </h1>
                 <p className="text-xs text-[#64748B]">
-                  {marketMeta.label} · {marketMeta.country} · Temporalidad {timeframe} ·
-                  Haz clic en una fila para ver gráfico OHLC, RSI/ATR y backtest histórico
+                  {strategy === 'OPTIONS_GEX'
+                    ? `Modo F · Cboe Delayed Quotes API / Yahoo Finance · Subyacente ${optionsUnderlying} · Microestructura de Dealers`
+                    : `${marketMeta.label} · ${marketMeta.country} · Temporalidad ${timeframe} · Haz clic en una fila para ver gráfico OHLC, RSI/ATR y backtest histórico`}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-4 text-xs text-[#64748B] font-mono tabular-nums">
-                {networkIncidents.length > 0 && (
-                  <span className="text-[#B45309]">
-                    Incidencias de red: {networkIncidents.length}
+              {strategy !== 'OPTIONS_GEX' && (
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[#64748B] font-mono tabular-nums">
+                  {networkIncidents.length > 0 && (
+                    <span className="text-[#B45309]">
+                      Incidencias de red: {networkIncidents.length}
+                    </span>
+                  )}
+                  <span>
+                    Estado:{' '}
+                    <span className="font-semibold text-[#0F172A]">
+                      {scanStatus === 'SCANNING'
+                        ? `Analizando ${processedCount} de ${totalMarketTickers} acciones...`
+                        : scanStatus === 'STOPPED'
+                          ? `Detenido (${processedCount}/${totalMarketTickers})`
+                          : scanStatus === 'COMPLETED'
+                            ? `Completado (${evaluatedData.length}/${totalMarketTickers})`
+                            : `Listo (0/${totalMarketTickers})`}
+                    </span>
                   </span>
-                )}
-                <span>
-                  Estado:{' '}
-                  <span className="font-semibold text-[#0F172A]">
-                    {scanStatus === 'SCANNING'
-                      ? `Analizando ${processedCount} de ${totalMarketTickers} acciones...`
-                      : scanStatus === 'STOPPED'
-                        ? `Detenido (${processedCount}/${totalMarketTickers})`
-                        : scanStatus === 'COMPLETED'
-                          ? `Completado (${evaluatedData.length}/${totalMarketTickers})`
-                          : `Listo (0/${totalMarketTickers})`}
-                  </span>
-                </span>
-              </div>
+                </div>
+              )}
             </div>
 
             {/* Panel de controles */}
@@ -1601,56 +1705,85 @@ export default function App() {
               />
             )}
 
-            {/* Tira de KPIs */}
-            <section
-              aria-label="Resumen cuantitativo del escaneo"
-              className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-[#E2E8F0] rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-[#E2E8F0]"
-            >
-              <div className="p-4 space-y-1">
-                <span className="block text-xs font-medium text-[#64748B]">
-                  {isGlobalPlatformMode
-                    ? 'Monitorizadas (Plataforma)'
-                    : 'Total Analizados'}
-                </span>
-                <span className="block text-xl font-bold font-mono tabular-nums text-[#0F172A]">
-                  {activeDataset.length} /{' '}
-                  {isGlobalPlatformMode
-                    ? ALL_MASTER_TICKERS.length
-                    : totalMarketTickers}
-                </span>
-              </div>
+            {/* Panel exclusivo Modo F: Agente de Opciones (GEX SPX/SPY) */}
+            {strategy === 'OPTIONS_GEX' && (
+              <OptionsAgentPanel
+                underlying={optionsUnderlying}
+                onUnderlyingChange={(nextU) => {
+                  setOptionsUnderlying(nextU);
+                  setOptionsError(null);
+                }}
+                expiryFilter={optionsExpiryFilter}
+                onExpiryFilterChange={setOptionsExpiryFilter}
+                convention={optionsConvention}
+                onConventionChange={setOptionsConvention}
+                strikeWindowPct={optionsStrikeWindowPct}
+                onStrikeWindowPctChange={setOptionsStrikeWindowPct}
+                dataset={optionsCache[optionsUnderlying] ?? null}
+                isLoading={isOptionsLoading}
+                errorMessage={optionsError}
+                onFetchChain={() =>
+                  void handleFetchOptionsChain(optionsUnderlying, true)
+                }
+                onStopFetch={() => {
+                  abortOptionsFetch();
+                  setIsOptionsLoading(false);
+                }}
+              />
+            )}
 
-              <div className="p-4 space-y-1">
-                <span className="block text-xs font-medium text-[#64748B]">
-                  {strategy === 'STATISTICAL_AGENT'
-                    ? `Prob. Rebote ≥ ${statMinProb}%`
-                    : strategy === 'MACD_PROBABILITY'
-                      ? `Prob. MACD ≥ ${macdMinProb}%`
-                      : 'Pullbacks Detectados'}
-                </span>
-                <span className="block text-xl font-bold font-mono tabular-nums text-[#1D4ED8]">
-                  {metrics.totalSignals}
-                </span>
-              </div>
+            {/* Tira de KPIs (Modos A–E) */}
+            {strategy !== 'OPTIONS_GEX' && (
+              <section
+                aria-label="Resumen cuantitativo del escaneo"
+                className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-[#E2E8F0] rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-[#E2E8F0]"
+              >
+                <div className="p-4 space-y-1">
+                  <span className="block text-xs font-medium text-[#64748B]">
+                    {isGlobalPlatformMode
+                      ? 'Monitorizadas (Plataforma)'
+                      : 'Total Analizados'}
+                  </span>
+                  <span className="block text-xl font-bold font-mono tabular-nums text-[#0F172A]">
+                    {activeDataset.length} /{' '}
+                    {isGlobalPlatformMode
+                      ? ALL_MASTER_TICKERS.length
+                      : totalMarketTickers}
+                  </span>
+                </div>
 
-              <div className="p-4 space-y-1">
-                <span className="block text-xs font-medium text-[#64748B]">
-                  En SMA 50
-                </span>
-                <span className="block text-xl font-bold font-mono tabular-nums text-[#0F172A]">
-                  {metrics.sma50Signals}
-                </span>
-              </div>
+                <div className="p-4 space-y-1">
+                  <span className="block text-xs font-medium text-[#64748B]">
+                    {strategy === 'STATISTICAL_AGENT'
+                      ? `Prob. Rebote ≥ ${statMinProb}%`
+                      : strategy === 'MACD_PROBABILITY'
+                        ? `Prob. MACD ≥ ${macdMinProb}%`
+                        : 'Pullbacks Detectados'}
+                  </span>
+                  <span className="block text-xl font-bold font-mono tabular-nums text-[#1D4ED8]">
+                    {metrics.totalSignals}
+                  </span>
+                </div>
 
-              <div className="p-4 space-y-1">
-                <span className="block text-xs font-medium text-[#64748B]">
-                  En SMA 200
-                </span>
-                <span className="block text-xl font-bold font-mono tabular-nums text-[#4338CA]">
-                  {metrics.sma200Signals}
-                </span>
-              </div>
-            </section>
+                <div className="p-4 space-y-1">
+                  <span className="block text-xs font-medium text-[#64748B]">
+                    En SMA 50
+                  </span>
+                  <span className="block text-xl font-bold font-mono tabular-nums text-[#0F172A]">
+                    {metrics.sma50Signals}
+                  </span>
+                </div>
+
+                <div className="p-4 space-y-1">
+                  <span className="block text-xs font-medium text-[#64748B]">
+                    En SMA 200
+                  </span>
+                  <span className="block text-xl font-bold font-mono tabular-nums text-[#4338CA]">
+                    {metrics.sma200Signals}
+                  </span>
+                </div>
+              </section>
+            )}
 
             {/* Panel de detalle con gráfico interactivo, RSI/ATR, backtest y verificación matemática */}
             {selectedStock && (
@@ -1686,63 +1819,67 @@ export default function App() {
               onOpenFullDrawer={(stock) => setSelectedTicker(stock.ticker)}
             />
 
-            {/* Tabla principal */}
-            <ResultsTable
-              rows={filteredAndSortedRows}
-              market={market}
-              timeframe={timeframe}
-              totalMarketTickers={
-                isGlobalPlatformMode
-                  ? ALL_MASTER_TICKERS.length
-                  : totalMarketTickers
-              }
-              scannedCount={
-                isGlobalPlatformMode
-                  ? isGlobalScanning
-                    ? globalProcessedCount
-                    : activeDataset.length
-                  : processedCount
-              }
-              incidentCount={networkIncidents.length}
-              fromCache={fromCache}
-              recalcMs={recalcMs}
-              scanStatus={scanStatus}
-              strategy={strategy}
-              proximityThresholdPct={proximityThresholdPct}
-              smaFilter={smaFilter}
-              sortColumn={sortColumn}
-              sortDirection={sortDirection}
-              onSort={handleSort}
-              onSelectStock={(stock) =>
-                setSelectedTicker((prev) =>
-                  prev === stock.ticker ? null : stock.ticker
-                )
-              }
-              selectedTicker={selectedTicker}
-              watchlistSet={watchlistSet}
-              onToggleWatchlist={handleToggleWatchlist}
-              onResetFilters={handleResetFilters}
-              onStartScan={() =>
-                void (isGlobalPlatformMode
-                  ? handleScanAllPlatform()
-                  : handleStartScan())
-              }
-              onExportCsv={handleExportCsv}
-              onCopyTickers={() => void handleCopyTickers()}
-              copiedCount={copiedCount}
-              currentPage={currentPage}
-              pageSize={PAGE_SIZE}
-              onPageChange={setCurrentPage}
-              statModel={statModel}
-              statHorizon={statHorizon}
-              statMinProb={statMinProb}
-              macdMetric={macdMetric}
-              macdHorizon={macdHorizon}
-              macdMinProb={macdMinProb}
-            />
+            {/* Tabla principal (Modos A–E) */}
+            {strategy !== 'OPTIONS_GEX' && (
+              <>
+                <ResultsTable
+                  rows={filteredAndSortedRows}
+                  market={market}
+                  timeframe={timeframe}
+                  totalMarketTickers={
+                    isGlobalPlatformMode
+                      ? ALL_MASTER_TICKERS.length
+                      : totalMarketTickers
+                  }
+                  scannedCount={
+                    isGlobalPlatformMode
+                      ? isGlobalScanning
+                        ? globalProcessedCount
+                        : activeDataset.length
+                      : processedCount
+                  }
+                  incidentCount={networkIncidents.length}
+                  fromCache={fromCache}
+                  recalcMs={recalcMs}
+                  scanStatus={scanStatus}
+                  strategy={strategy}
+                  proximityThresholdPct={proximityThresholdPct}
+                  smaFilter={smaFilter}
+                  sortColumn={sortColumn}
+                  sortDirection={sortDirection}
+                  onSort={handleSort}
+                  onSelectStock={(stock) =>
+                    setSelectedTicker((prev) =>
+                      prev === stock.ticker ? null : stock.ticker
+                    )
+                  }
+                  selectedTicker={selectedTicker}
+                  watchlistSet={watchlistSet}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onResetFilters={handleResetFilters}
+                  onStartScan={() =>
+                    void (isGlobalPlatformMode
+                      ? handleScanAllPlatform()
+                      : handleStartScan())
+                  }
+                  onExportCsv={handleExportCsv}
+                  onCopyTickers={() => void handleCopyTickers()}
+                  copiedCount={copiedCount}
+                  currentPage={currentPage}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setCurrentPage}
+                  statModel={statModel}
+                  statHorizon={statHorizon}
+                  statMinProb={statMinProb}
+                  macdMetric={macdMetric}
+                  macdHorizon={macdHorizon}
+                  macdMinProb={macdMinProb}
+                />
 
-            {/* Panel desplegable discreto de control anti-errores */}
-            <OmittedTickersPanel items={omittedTickers} />
+                {/* Panel desplegable discreto de control anti-errores */}
+                <OmittedTickersPanel items={omittedTickers} />
+              </>
+            )}
           </>
         )}
 

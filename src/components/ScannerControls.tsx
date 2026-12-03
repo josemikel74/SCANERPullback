@@ -207,28 +207,30 @@ export function ScannerControls({
         </div>
 
         {/* Botones Iniciar Escaneo / Detener */}
-        <div className="flex items-center gap-3 shrink-0">
-          {isScanning ? (
-            <button
-              type="button"
-              onClick={onStopScan}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
-            >
-              <Square className="w-4 h-4 fill-current" aria-hidden="true" />
-              <span>Detener</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onStartScan}
-              disabled={market === 'WATCHLIST' && watchlistTickers.length === 0}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-            >
-              <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-              <span>Iniciar Escaneo</span>
-            </button>
-          )}
-        </div>
+        {strategy !== 'OPTIONS_GEX' && (
+          <div className="flex items-center gap-3 shrink-0">
+            {isScanning ? (
+              <button
+                type="button"
+                onClick={onStopScan}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+              >
+                <Square className="w-4 h-4 fill-current" aria-hidden="true" />
+                <span>Detener</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onStartScan}
+                disabled={market === 'WATCHLIST' && watchlistTickers.length === 0}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                <span>Iniciar Escaneo</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Separador sutil */}
@@ -300,6 +302,17 @@ export function ScannerControls({
             >
               Modo E: Probabilidad MACD
             </button>
+            <button
+              type="button"
+              onClick={() => onStrategyChange('OPTIONS_GEX')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 ${
+                strategy === 'OPTIONS_GEX'
+                  ? 'bg-[#FFFBEB] text-[#B45309] shadow-xs border border-[#FDE68A]'
+                  : 'text-[#64748B] hover:text-[#0F172A] border border-transparent'
+              }`}
+            >
+              Modo F: Agente de Opciones
+            </button>
           </div>
 
           {(strategy === 'PROXIMITY' || strategy === 'PULLBACK_MACD') && (
@@ -328,7 +341,8 @@ export function ScannerControls({
         </div>
 
         {/* Búsqueda, Sector y Toggle de visualización */}
-        <div className="flex flex-wrap items-center gap-3">
+        {strategy !== 'OPTIONS_GEX' && (
+          <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
             <Search
               className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -370,9 +384,11 @@ export function ScannerControls({
             {showAllTickers ? 'Mostrando todo el índice' : 'Solo señales detectadas'}
           </button>
         </div>
+        )}
       </div>
 
       {/* Fila de Filtros Técnicos Avanzados (sin llamadas de red adicionales) */}
+      {strategy !== 'OPTIONS_GEX' && (
       <div className="pt-2 border-t border-[#F1F5F9] flex flex-wrap items-center gap-3 text-xs">
         <span className="font-semibold text-[#475569]">Filtros Técnicos:</span>
 
@@ -448,6 +464,7 @@ export function ScannerControls({
           </select>
         </label>
       </div>
+      )}
     </section>
   );
 }

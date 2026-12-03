@@ -15,7 +15,7 @@ export function MethodologyView() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4 pt-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 pt-2">
           <div className="border border-[#E2E8F0] rounded-xl p-5 space-y-2.5 bg-[#F8FAFC]">
             <h3 className="text-sm font-bold text-[#0F172A]">
               Modo A · Zona de Proximidad (±%)
@@ -75,6 +75,18 @@ export function MethodologyView() {
               Punto 2: distribución condicional con <span className="font-mono">cruce alcista &lt; 0</span>{' '}
               y <span className="font-mono">divergencia alcista</span> (cuantiles Q25/Mediana/Q75, Profit Factor).
               Punto 1+2: probabilidad empírica (%) de subida a <span className="font-mono">+3/+5/+10</span> velas.
+            </p>
+          </div>
+
+          <div className="border border-[#FDE68A] rounded-xl p-5 space-y-2.5 bg-[#FFFBEB]/80">
+            <h3 className="text-sm font-bold text-[#0F172A]">
+              Modo F · Agente de Opciones (GEX)
+            </h3>
+            <p className="text-xs text-[#475569] leading-relaxed">
+              Calcula la Exposición a Gamma (<span className="font-mono">GEX_K = Γ_K × OI_K × 100 × S² × 0,01</span>)
+              sobre cadenas reales gratuitas de <span className="font-mono">SPX</span> y <span className="font-mono">SPY</span>{' '}
+              (Cboe Delayed Quotes + respaldo Yahoo/yfinance), identificando <span className="font-mono">Gamma Flip</span>,{' '}
+              <span className="font-mono">Call Wall</span>, <span className="font-mono">Put Wall</span> e impacto <span className="font-mono">0DTE</span> vs mensuales.
             </p>
           </div>
         </div>
